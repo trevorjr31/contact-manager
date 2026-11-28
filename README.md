@@ -3,7 +3,8 @@
 A small, production-minded contacts manager built as a take-home assessment. It has a React UI, a
 Fastify REST API and MongoDB storage, all written in TypeScript.
 
-> **Status:** steps 1–2 of 8 (scaffold, data layer) are done. See [Progress](#progress) for what
+> **Status:** steps 1–4 of 8 (scaffold, data layer, REST API with optimistic concurrency) are
+> done. See [Progress](#progress) for what
 > is built so far and what comes next.
 
 ## Tech stack
@@ -20,13 +21,19 @@ Fastify REST API and MongoDB storage, all written in TypeScript.
 
 ```
 .
-├── shared/                 # @contacts/shared: API contract types, sort-field constants
+├── shared/                 # @contacts/shared: TypeBox contract schemas, error codes, issue formatter
 ├── api/                    # @contacts/api: Fastify server
 │   ├── src/
 │   │   ├── app.ts          # buildApp(): builds the app without listening (used by tests)
 │   │   ├── config.ts       # env-based config, validated at startup
 │   │   ├── server.ts       # entry point: refuses to start with pending migrations, graceful shutdown
 │   │   ├── migrate.ts      # migration CLI (npm run db:migrate)
+│   │   ├── http/
+│   │   │   ├── validation.ts  # Ajv compilers: strict for bodies, coercing for query/params
+│   │   │   ├── errors.ts      # error envelope + domain error → HTTP status mapping
+│   │   │   ├── http-error.ts  # HttpError, thrown by handlers
+│   │   │   ├── etag.ts        # version ⇄ ETag, If-Match parsing
+│   │   │   └── correlation.ts # x-correlation-id generation/propagation
 │   │   ├── db/
 │   │   │   ├── mongo.ts    # connect + ping
 │   │   │   ├── plugin.ts   # puts the connection on app.mongo, closes it on shutdown
@@ -34,6 +41,8 @@ Fastify REST API and MongoDB storage, all written in TypeScript.
 │   │   └── contacts/
 │   │       ├── contact.model.ts       # storage document, domain type, normalization
 │   │       ├── contacts.repository.ts # all contact queries and writes
+│   │       ├── contacts.routes.ts     # REST handlers (thin: HTTP ⇄ repository)
+│   │       ├── contact.dto.ts         # domain → wire mapping (ISO dates)
 │   │       └── errors.ts              # DuplicateEmail / NotFound / VersionConflict
 │   ├── scripts/            # dev-only tooling, not in the production build
 │   │   ├── seed.ts         # seed CLI (npm run db:seed)
@@ -97,20 +106,128 @@ The API reads only environment variables, and an invalid value stops it at start
 
 ## API
 
-Every route is under `/api`. Implemented so far:
+Every route is under `/api`. Request and response schemas are defined once, as TypeBox schemas in
+[`shared/src/contacts.ts`](shared/src/contacts.ts). The UI will reuse the same schemas for
+client-side validation. A generated OpenAPI document comes in step 5.
 
-| Method | Path          | Response                            |
-| ------ | ------------- | ----------------------------------- |
-| GET    | `/api/health` | `200 { "status": "ok" }` (liveness) |
+| Method | Path                | Success                             | Errors                       |
+| ------ | ------------------- | ----------------------------------- | ---------------------------- |
+| GET    | `/api/contacts`     | `200` page of contacts              | 400                          |
+| POST   | `/api/contacts`     | `201` contact, `Location`, `ETag`   | 400, 409, 413, 415, 422      |
+| GET    | `/api/contacts/:id` | `200` contact, `ETag`               | 400, 404                     |
+| PUT    | `/api/contacts/:id` | `200` contact, new `ETag`           | 400, 404, 409, 412, 422, 428 |
+| DELETE | `/api/contacts/:id` | `204`                               | 400, 404, 412                |
+| GET    | `/api/health`       | `200 { "status": "ok" }` (liveness) |                              |
 
-Every error response will use the same shape, defined in `shared/src/errors.ts`:
+### Contact
 
 ```json
-{ "code": "VALIDATION_FAILED", "message": "…", "details": {}, "correlationId": "…" }
+{
+  "id": "1a734dc8-cd6c-419a-a773-2c14ade1cb85",
+  "firstName": "Ada",
+  "lastName": "Lovelace",
+  "email": "ada@example.com",
+  "phone": "+441234567890",
+  "tags": ["math", "vip"],
+  "version": 1,
+  "createdAt": "2026-11-27T21:40:12.345Z",
+  "updatedAt": "2026-11-27T21:40:12.345Z"
+}
 ```
 
-The data layer behind the CRUD routes is done (step 2). The HTTP routes, input validation,
-`ETag`/`If-Match` handling and the OpenAPI spec come in steps 3–5.
+**Writable fields** (the POST and PUT body). Unknown fields are rejected, including `id`,
+`version` and the timestamps:
+
+| Field       | Rules                                                                       |
+| ----------- | --------------------------------------------------------------------------- |
+| `firstName` | required, 2–50 chars, no leading or trailing whitespace                     |
+| `lastName`  | required, 2–50 chars, no leading or trailing whitespace                     |
+| `email`     | required, `local@domain.tld`, ≤ 254 chars, unique ignoring case and accents |
+| `phone`     | optional, E.164 (`+14155552671`). Omit it to clear                          |
+| `tags`      | optional, ≤ 20 unique strings of 1–30 chars. Omit or `[]` for none          |
+
+### Listing: `GET /api/contacts?q=&page=&pageSize=&sort=&order=`
+
+| Param      | Default    | Rules                                                                   |
+| ---------- | ---------- | ----------------------------------------------------------------------- |
+| `q`        | (none)     | ≤ 100 chars. Each word must prefix-match first name, last name or email |
+| `page`     | `1`        | integer ≥ 1. A page past the end returns `200` with `items: []`         |
+| `pageSize` | `20`       | integer 1–100                                                           |
+| `sort`     | `lastName` | `lastName` \| `firstName` \| `email` \| `createdAt` \| `updatedAt`      |
+| `order`    | `asc`      | `asc` \| `desc`                                                         |
+
+The response is `{ items, page, pageSize, total, totalPages }`.
+
+**Invalid parameters are rejected with 400, not silently corrected.** This includes unknown
+parameters, so a typo like `pagesize=50` fails visibly. A client asking for `pageSize=500`
+learns the limit instead of quietly getting 100 rows.
+
+### Optimistic concurrency (ETag / If-Match)
+
+- **The ETag is the version.** Every contact response carries `ETag: "<version>"`.
+- **`PUT` requires `If-Match`.** It must carry the ETag from the client's last read, and the
+  update applies only if that is still the current version.
+  - No `If-Match` header: **428** `PRECONDITION_REQUIRED`. Without it, an update could
+    overwrite someone else's change unseen (a lost update).
+  - Stale ETag: **412** `VERSION_CONFLICT`, with `details.currentVersion` and the current
+    `ETag` header, so the client can reload, show what changed, and retry.
+- **`DELETE` accepts `If-Match` but doesn't require it.** The UI sends it, so a contact edited
+  after the user confirmed deletion isn't removed unseen. Scripts can delete unconditionally.
+- **Only a single strong ETag is accepted.** `*`, lists of ETags and weak `W/` tags get a 400
+  rather than a confusing mismatch.
+
+_Why 412 and not 409:_ RFC 9110 defines 412 as the response to a failed `If-Match`. 409 is used
+for the other kind of conflict, a duplicate email, so a client can tell the two apart from the
+status code alone.
+
+### Errors
+
+Every non-2xx response has the same body:
+
+```json
+{
+  "code": "VALIDATION_FAILED",
+  "message": "Some fields are invalid",
+  "details": [
+    { "field": "email", "message": "must be a valid email address" },
+    { "field": "phone", "message": "must be in E.164 format, e.g. +14155552671" }
+  ],
+  "correlationId": "c501f2ba-161f-460e-994e-ed25f2c5c0cf"
+}
+```
+
+| Status | `code`                   | When                                                                      |
+| ------ | ------------------------ | ------------------------------------------------------------------------- |
+| 400    | `INVALID_REQUEST`        | Malformed JSON, or a bad query parameter, path id or `If-Match` header    |
+| 404    | `NOT_FOUND`              | Unknown contact or route                                                  |
+| 409    | `DUPLICATE_EMAIL`        | Email already belongs to another contact                                  |
+| 412    | `VERSION_CONFLICT`       | `If-Match` is stale                                                       |
+| 413    | `PAYLOAD_TOO_LARGE`      | Body over 16 KB                                                           |
+| 415    | `UNSUPPORTED_MEDIA_TYPE` | Body that isn't `application/json`                                        |
+| 422    | `VALIDATION_FAILED`      | Valid JSON that breaks field rules. Every failing field is listed at once |
+| 428    | `PRECONDITION_REQUIRED`  | `PUT` without `If-Match`                                                  |
+| 500    | `INTERNAL_ERROR`         | Unexpected error. Details are logged, never returned                      |
+
+- **400 vs 422.** 400 means the request itself is malformed (syntax, URL, headers). 422 means
+  the JSON was understood but the data is invalid. The UI shows 422 `details` next to each field.
+- **`details` field paths:** body fields are bare (`email`, `tags.1`). Other locations are
+  prefixed: `query.pageSize`, `path.id`, `header.if-match`.
+- **Same messages on both sides.** The formatter is shared
+  ([`shared/src/validation.ts`](shared/src/validation.ts)), and TypeBox's browser-side errors
+  have the same shape as Ajv's. Client and server will therefore show identical messages.
+
+### Correlation IDs
+
+- **Every response carries `x-correlation-id`.** The same id appears in the error body and on
+  every log line for that request (`correlationId`).
+- **A caller can supply its own.** A safe incoming id (≤ 64 chars of `[A-Za-z0-9._:-]`, e.g.
+  from a gateway or the browser) is reused. Anything else is replaced with a new UUID, so a
+  header can't inject into logs.
+
+### Other HTTP behaviour
+
+- `Cache-Control: no-store` on every response, because contacts are personal data.
+- The request body limit is 16 KB.
 
 ## Data layer
 
@@ -245,7 +362,7 @@ are isolated and can run in parallel. A real engine is used on purpose: uniquene
 validator behaviour and query plans are exactly what these tests check, and an in-memory fake
 wouldn't prove them.
 
-Current coverage (44 tests):
+Current coverage (91 tests):
 
 - migrations: idempotent, expected indexes, validator rejects malformed docs
 - repository: input normalization, case-insensitive email uniqueness, concurrent duplicate
@@ -253,6 +370,11 @@ Current coverage (44 tests):
   NotFound vs Conflict
 - list: deterministic sort including exact-name ties, gap-free pagination, prefix and
   accent-insensitive search, regex escaping, index usage via `explain()`
+- HTTP API: every route's success path and headers (`Location`, `ETag`, `Cache-Control`), each
+  field rule (422 with field-level details), duplicate email (409), malformed JSON (400), 413,
+  415, every invalid query parameter (400), If-Match required, stale or unsupported (428, 412,
+  400), conditional delete, correlation id reuse and replacement, unknown route 404, and a 500
+  that hides internal details
 - seed: deterministic output, every generated row valid, unique emails, planted ties, batched
   insert, duplicate skip on re-run, reset
 
@@ -274,6 +396,16 @@ Current coverage (44 tests):
   more bugs, at the cost of some extra annotation.
 - **The official driver, not Mongoose.** Queries, indexes and atomic writes stay explicit and
   visible. Validation lives in the API's JSON Schemas (step 3), not in an ODM layer as well.
+- **Contract-first with TypeBox in `shared`.** One schema produces Fastify validation, response
+  serialization (which also stops server-only fields from leaking), TypeScript types, the
+  upcoming OpenAPI document, and the UI's validation. The alternative was Zod. It's popular, but
+  it needs a converter to produce JSON Schema for Fastify and OpenAPI. TypeBox _is_ JSON Schema.
+- **Two Ajv instances.** Query strings and path params are coerced (`"2"` → `2`), but JSON
+  bodies are not: `"tags": "vip"` is a 422, not a silent `["vip"]`. Unknown fields are rejected
+  instead of stripped (Fastify strips them by default).
+- **`PUT` is a full replacement, and there's no `PATCH`.** The UI always edits the whole form,
+  and replacement keeps the semantics obvious: an omitted `phone` means "no phone". PATCH
+  (merge-patch) would be the next addition for partial-update clients.
 - **The repository returns domain errors, not HTTP errors.** The HTTP layer (step 3) decides
   status codes, and the data layer can be tested without HTTP.
 - **Offset pagination**, because the brief specifies `page`/`pageSize`. Deep pages cost
@@ -287,16 +419,21 @@ Current coverage (44 tests):
       local MongoDB via Docker, a health check, graceful shutdown, one API smoke test
 - [x] **2. Data layer:** Mongo connection plugin, idempotent migration runner with a startup
       guard, collection validator, indexes, repository with race-safe unique email and versioned
-      update/delete, 37 integration tests
-- [ ] 3. API core: CRUD routes, validation, structured errors, pagination/search/sort parameters
-- [ ] 4. Optimistic concurrency over HTTP (`ETag` / `If-Match`)
-- [ ] 5. OpenAPI contract and operability (readiness check, correlation IDs, logging)
+      update/delete, plus a deterministic faker seed script
+- [x] **3. API core:** CRUD routes, TypeBox contract shared with the UI, strict validation,
+      structured errors with correlation IDs, pagination/search/sort parameters
+- [x] **4. Optimistic concurrency over HTTP:** `ETag`, `If-Match` required on PUT (428/412).
+      Done together with step 3, since the repository already supported versions
+- [ ] 5. OpenAPI contract and operability (readiness check, structured logging review, metrics)
 - [ ] 6. Web UI
-- [ ] 7. Test suite (API integration, UI, e2e)
+- [ ] 7. Test suite (UI, e2e; API integration tests are already in place)
 - [ ] 8. Delivery: Dockerfiles, CI, cloud deployment notes
 
 ## Known gaps / next steps
 
-- The repository already supports versioned updates and deletes, so step 4 is now only the HTTP
-  side: `ETag` and `If-Match` headers and their status codes.
+- No authentication or authorization yet. The brief asks the UI to handle an "authorization"
+  state, so how the API is secured needs deciding before step 6.
+- No OpenAPI document is served yet (step 5). The route schemas already carry everything it
+  needs.
+- No rate limiting yet (step 5 or 8).
 - `npm test` needs MongoDB running. CI will start it as a service container (step 8).
