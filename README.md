@@ -3,19 +3,19 @@
 A small, production-minded contacts manager built as a take-home assessment. It has a React UI, a
 Fastify REST API and MongoDB storage, all written in TypeScript.
 
-> **Status:** steps 1–5 of 8 (scaffold, data layer, REST API with optimistic concurrency,
-> auth, OpenAPI and operability) are done. See [Progress](#progress) for what
+> **Status:** steps 1–6 of 8 (scaffold, data layer, REST API with optimistic concurrency,
+> auth, OpenAPI and operability, web UI) are done. See [Progress](#progress) for what
 > is built so far and what comes next.
 
 ## Tech stack
 
-| Layer    | Choice                                   | Why                                                                                                                                |
-| -------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| Language | TypeScript (strict) everywhere           | The API, UI and shared contract use one type system, so client and server can't drift apart.                                       |
-| API      | Fastify 5                                | Validates and serializes with JSON Schema, which also produces the OpenAPI spec. Fast, and has structured logging (pino) built in. |
-| UI       | React 19 + Vite                          | Familiar and well supported. Vite gives quick dev feedback and proxies `/api` to the API.                                          |
-| Database | MongoDB 7 (official `mongodb` driver)    | See [Why MongoDB](#why-mongodb).                                                                                                   |
-| Tooling  | npm workspaces, ESLint, Prettier, Vitest | Uses only what npm provides, with no extra monorepo tool to learn.                                                                 |
+| Layer    | Choice                                          | Why                                                                                                                                                                       |
+| -------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Language | TypeScript (strict) everywhere                  | The API, UI and shared contract use one type system, so client and server can't drift apart.                                                                              |
+| API      | Fastify 5                                       | Validates and serializes with JSON Schema, which also produces the OpenAPI spec. Fast, and has structured logging (pino) built in.                                        |
+| UI       | React 19 + Vite, React Router 7, TanStack Query | React Router's data router (URL state, unsaved-changes guard) and TanStack Query (server-state cache, retries, keep-previous-page). Plain CSS, with no component library. |
+| Database | MongoDB 7 (official `mongodb` driver)           | See [Why MongoDB](#why-mongodb).                                                                                                                                          |
+| Tooling  | npm workspaces, ESLint, Prettier, Vitest        | Uses only what npm provides, with no extra monorepo tool to learn.                                                                                                        |
 
 ## Repository layout
 
@@ -60,6 +60,13 @@ Fastify REST API and MongoDB storage, all written in TypeScript.
 │   │   └── seed-data.ts    # deterministic fake-contact generator (faker)
 │   └── test/               # Vitest integration tests against real MongoDB
 ├── web/                    # @contacts/web: React SPA (Vite)
+│   └── src/
+│       ├── api/            # fetch client (ApiError), TanStack Query hooks, global 401 handling
+│       ├── auth/           # RequireAuth gate, safe post-login redirect
+│       ├── components/     # Layout, Field, ErrorSummary, ConfirmDialog, Pagination, toasts…
+│       ├── contacts/       # form model + validation, list URL state, ContactForm
+│       ├── pages/          # Login, List, Detail, Create, Edit, NotFound
+│       └── styles.css      # tokens, light/dark, responsive table → cards
 ├── docker-compose.yml      # local MongoDB 7
 └── tsconfig.base.json      # shared strict compiler settings
 ```
@@ -86,7 +93,8 @@ npm run db:seed -- --reset     # 200 fake contacts + the demo login (see "Authen
 npm run dev                    # build shared, migrate, then shared (watch) + API :3000 + UI :5173
 ```
 
-Open http://localhost:5173. The placeholder page shows whether it can reach the API.
+Open http://localhost:5173 and sign in with the demo login from `api/.env.example`
+(`SEED_USER_EMAIL` / `SEED_USER_PASSWORD`).
 
 ### Scripts (run from the repo root)
 
@@ -376,6 +384,71 @@ Every non-2xx response has the same body:
   per `route`, plus traces keyed by the correlation id. I left it out to keep the scope down,
   and because the right exporter depends on the deployment target (step 8).
 
+## Web UI
+
+| Route                | Page                                                                                      |
+| -------------------- | ----------------------------------------------------------------------------------------- |
+| `/login`             | Sign in. Afterwards returns to `?next=` (same-site paths only, to avoid an open redirect) |
+| `/contacts`          | List: search, sort, page and page size, all kept in the URL                               |
+| `/contacts/new`      | Create                                                                                    |
+| `/contacts/:id`      | Detail, with Edit and Delete                                                              |
+| `/contacts/:id/edit` | Edit, with conflict resolution                                                            |
+
+### How each state is handled
+
+| State                 | What the user sees                                                                                                                                                                                                                                                                                                                            |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Loading               | Skeleton rows on first load. When paging, sorting or searching, the current page stays visible (dimmed, `aria-busy`) until the next one arrives, instead of a flash of spinner.                                                                                                                                                               |
+| Empty                 | "No contacts yet", with an Add button. A search with no matches gets a different message, with Clear search.                                                                                                                                                                                                                                  |
+| Validation            | Checked on submit, with the **same TypeBox schema and message formatter as the API**. Messages appear next to each field and in an error summary that is focused and links to each field. They update live once shown. The server's 422 details are shown the same way.                                                                       |
+| Duplicate email       | The server's 409 is shown on the Email field.                                                                                                                                                                                                                                                                                                 |
+| Conflict              | A 412 on save fetches the latest version and shows **which fields the other person changed**. The user's edits are kept. Options: _Discard mine, use theirs_ or _Overwrite with mine_. A 412 on delete reloads the contact and asks the user to review it. If the contact was deleted meanwhile, a 404 is explained and the form is disabled. |
+| Authorization         | Any 401 clears the cached session, so the next render redirects to `/login?next=<current URL>` and the user returns to the same page, search and sort. A session expiring mid-use is handled the same way.                                                                                                                                    |
+| Unexpected or network | A plain-language message, **Try again**, and the correlation id as a reference. Proxy 502–504 errors (API down) get their own message.                                                                                                                                                                                                        |
+
+### Other behaviour
+
+- **No duplicate submissions.** Submit buttons are disabled while a request is in flight, and
+  handlers ignore re-entry, so a double click or a second Enter can't send two requests.
+- **Destructive actions need confirmation.** Delete uses a native modal `<dialog>`, with focus
+  starting on Cancel. Leaving a form with unsaved changes asks first, both for in-app navigation
+  (`useBlocker`) and for tab close or reload (`beforeunload`).
+- **State survives navigation and refresh.**
+  - Search (debounced 300ms, using `replace` so typing doesn't flood history), sort, page and
+    page size live in the URL. Defaults are left out to keep URLs short, and hand-edited
+    invalid values fall back to defaults instead of causing an API 400.
+  - "Back to contacts" returns to the exact list view the user came from.
+  - A page past the end jumps to the last page.
+- **Accessibility:**
+  - semantic landmarks and a skip link
+  - every input has a label; hints and errors are tied to it with `aria-describedby`
+  - `aria-invalid` on fields with errors
+  - sortable headers are buttons with `aria-sort`
+  - result counts and toasts are announced through live regions
+  - visible focus rings, 44px targets, `prefers-reduced-motion` respected
+  - light and dark themes with AA contrast
+  - a unique `<title>` for each page
+- **Responsive.** At phone widths the table becomes labelled cards and the form goes to one
+  column, with no horizontal scrolling at 375px.
+- **Privacy.** The session token is never visible to JavaScript (httpOnly cookie). Sign out clears
+  every cached query.
+
+### Checked in a real browser
+
+These flows were checked by hand in the browser at desktop width, 375px mobile, and in both
+themes:
+
+- sign-in, including deep-link return and a wrong password
+- accent-insensitive search and sorting
+- client validation and the focused error summary
+- an edit conflict (another session saved first) resolved with "Overwrite with mine"
+- delete with confirmation, returning to the filtered list
+- a duplicate-email 409
+- the unsaved-changes guard
+- session expiry leading back to sign-in
+
+Automated UI tests come in step 7.
+
 ## Data layer
 
 ### Why MongoDB
@@ -572,6 +645,18 @@ Current coverage (122 tests):
   review, clients can generate SDKs without running the server, and a test fails if code and
   spec disagree. Docs are off by default in production, so the API surface isn't advertised;
   `API_DOCS_ENABLED=true` turns them on.
+- **No UI component library.** About 700 lines of plain CSS and a handful of small components
+  built on native elements (`<dialog>`, `<table>`, `<input>`) keep the bundle and the
+  accessibility behaviour under our control. A design system (Radix, MUI) is worth adopting
+  once the UI grows past a few screens.
+- **TanStack Query for server state, not Redux or Context.** Caching, de-duplication, retries
+  (network and 5xx only, never 4xx) and stale-while-revalidate come built in. The URL holds view
+  state, and local component state holds form drafts, so no global store is needed.
+- **Validation on submit, not on blur.** An error appearing on blur shifts the layout, and can
+  move the Save button away mid-click (this happened while testing). After the first submit,
+  messages update live.
+- **Bundle: 133 KB gzipped**, most of it TypeBox's runtime validator, React Router and TanStack
+  Query. Acceptable for an internal tool. Route-level code splitting is an easy next step.
 - **Stateless JWT sessions, not server-side sessions.** No session store to run, and every API
   instance can verify a request on its own. The cost is that a token can't be revoked before it
   expires: logout clears the browser's cookie, but a copied token keeps working until `exp`
@@ -605,7 +690,8 @@ Current coverage (122 tests):
 - [x] **5. OpenAPI contract and operability:** generated OpenAPI 3.1 (committed, with a drift
       test), Swagger UI, liveness and readiness probes, structured access logs with redaction,
       hardened shutdown and crash handling
-- [ ] 6. Web UI
+- [x] **6. Web UI:** login, list (URL-state search, sort, pagination), detail, create, edit with
+      conflict resolution, confirmed delete, every required state, accessible and responsive
 - [ ] 7. Test suite (UI, e2e; API integration tests are already in place)
 - [ ] 8. Delivery: Dockerfiles, CI, cloud deployment notes
 
@@ -618,3 +704,6 @@ Current coverage (122 tests):
 - Only login is rate limited. A general per-user limit on the API would come with deployment
   (step 8).
 - `npm test` needs MongoDB running. CI will start it as a service container (step 8).
+- The UI has no automated tests yet (step 7).
+- After a successful delete, the detail query refetches once (a harmless 404) before the page
+  navigates away.
