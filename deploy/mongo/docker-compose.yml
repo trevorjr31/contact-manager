@@ -27,11 +27,14 @@ services:
       - ./mongod.conf:/etc/mongod.conf:ro
       - ./init:/docker-entrypoint-initdb.d:ro
       - ./backups:/backups
+    # Each check starts mongosh (a Node.js program). On a shared-CPU 1 GB VM that can take several
+    # seconds under load (seen during apt upgrades), so the timings are generous to avoid false alarms.
     healthcheck:
       test: ['CMD', 'mongosh', '--quiet', '--eval', 'db.adminCommand("ping").ok']
-      interval: 10s
-      timeout: 5s
-      retries: 10
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 40s
     # The VM has 1 GB. MongoDB's own cache is capped in mongod.conf; this hard limit stops it
     # from taking the OS down with it.
     mem_limit: 640m

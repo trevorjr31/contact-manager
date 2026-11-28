@@ -33,6 +33,7 @@
     "load:down": "docker compose --profile load down",
     "db:migrate": "npm run migrate -w @contacts/api",
     "db:seed": "npm run seed -w @contacts/api --",
+    "user:create": "npm run user:create -w @contacts/api --",
     "openapi": "npm run build -w @contacts/shared && npm run openapi -w @contacts/api --"
   },
   "devDependencies": {

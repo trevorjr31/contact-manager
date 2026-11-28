@@ -18,6 +18,17 @@ AR_REPO="${AR_REPO:-contacts}"
 
 say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 exists() { "$@" >/dev/null 2>&1; }
+# New service accounts take a few seconds to become visible to IAM (eventual consistency),
+# so a binding right after creating one can fail with "does not exist". Retry for ~80s.
+retry() {
+  local i
+  for i in 1 2 3 4 5 6 7 8; do
+    if "$@"; then return 0; fi
+    echo "  (not ready yet, retrying in 10s: attempt $i/8)" >&2
+    sleep 10
+  done
+  "$@"
+}
 
 gcloud config set project "$PROJECT_ID" --quiet
 PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
@@ -53,32 +64,46 @@ done
 
 say "Permissions"
 # Runtime: read the JWT secret (the Mongo URL secret is granted in part 2).
-gcloud secrets add-iam-policy-binding contacts-jwt-secret \
+retry gcloud secrets add-iam-policy-binding contacts-jwt-secret \
   --member="serviceAccount:${RUN_SA}" --role=roles/secretmanager.secretAccessor --quiet >/dev/null
 # Deploy: manage Cloud Run services and jobs, push images, run things as the runtime account.
 for role in roles/run.admin roles/artifactregistry.writer; do
-  gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+  retry gcloud projects add-iam-policy-binding "$PROJECT_ID" \
     --member="serviceAccount:${DEPLOY_SA}" --role="$role" --condition=None --quiet >/dev/null
 done
-gcloud iam service-accounts add-iam-policy-binding "$RUN_SA" \
+retry gcloud iam service-accounts add-iam-policy-binding "$RUN_SA" \
   --member="serviceAccount:${DEPLOY_SA}" --role=roles/iam.serviceAccountUser --quiet >/dev/null
 # Direct VPC egress: the deployer must be allowed to attach services to the network.
-gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+retry gcloud projects add-iam-policy-binding "$PROJECT_ID" \
   --member="serviceAccount:${DEPLOY_SA}" --role=roles/compute.networkUser --condition=None --quiet >/dev/null
 
-say "Workload Identity Federation for GitHub (only $GITHUB_REPO may deploy)"
+say "Workload Identity Federation for GitHub (only $GITHUB_REPO, production environment, main branch)"
+# Only jobs that run in the GitHub "production" environment on main can get Google credentials.
+# Pull requests, other branches and forks can't, even if someone edits a workflow file.
+WIF_CONDITION="assertion.repository=='${GITHUB_REPO}' && assertion.environment=='production' && assertion.ref=='refs/heads/main'"
 exists gcloud iam workload-identity-pools describe github --location=global ||
   gcloud iam workload-identity-pools create github --location=global --display-name="GitHub Actions"
-exists gcloud iam workload-identity-pools providers describe github --location=global --workload-identity-pool=github ||
+if exists gcloud iam workload-identity-pools providers describe github --location=global --workload-identity-pool=github; then
+  gcloud iam workload-identity-pools providers update-oidc github --location=global --workload-identity-pool=github \
+    --attribute-condition="$WIF_CONDITION" --quiet >/dev/null
+else
   gcloud iam workload-identity-pools providers create-oidc github \
     --location=global --workload-identity-pool=github --display-name="GitHub" \
     --issuer-uri=https://token.actions.githubusercontent.com \
     --attribute-mapping=google.subject=assertion.sub,attribute.repository=assertion.repository \
-    --attribute-condition="assertion.repository=='${GITHUB_REPO}'"
+    --attribute-condition="$WIF_CONDITION"
+fi
 gcloud iam service-accounts add-iam-policy-binding "$DEPLOY_SA" \
   --role=roles/iam.workloadIdentityUser \
   --member="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github/attribute.repository/${GITHUB_REPO}" \
   --quiet >/dev/null
+
+say "Firewall: SSH only through Identity-Aware Proxy, no RDP"
+gcloud services enable iap.googleapis.com
+exists gcloud compute firewall-rules describe default-allow-rdp && gcloud compute firewall-rules delete default-allow-rdp --quiet
+exists gcloud compute firewall-rules describe default-allow-ssh &&
+  gcloud compute firewall-rules update default-allow-ssh --source-ranges=35.235.240.0/20 \
+    --description="SSH only via Identity-Aware Proxy (gcloud compute ssh --tunnel-through-iap)" --quiet
 
 say "Done. Values for the GitHub repository variables (none are secret):"
 cat <<EOF

@@ -9,6 +9,7 @@
     "start": "node dist/server.js",
     "migrate": "tsx src/migrate.ts",
     "migrate:prod": "node dist/migrate.js",
+    "user:create": "tsx src/create-user.ts",
     "seed": "tsx scripts/seed.ts",
     "openapi": "tsx scripts/openapi.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",

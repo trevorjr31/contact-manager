@@ -214,9 +214,15 @@ the browser keeps the cookie, so "Try it out" then works on the contacts routes.
 
 ### Authentication
 
-Accounts are provisioned (seeded), with no sign-up. `npm run db:seed` creates or resets a demo
-login. Its credentials are in [`api/.env.example`](api/.env.example) (`SEED_USER_EMAIL` /
-`SEED_USER_PASSWORD`) and can be overridden through those variables.
+Accounts are provisioned, with no sign-up.
+
+- **Locally:** `npm run db:seed` creates or resets a demo login. Its credentials are in
+  [`api/.env.example`](api/.env.example) (`SEED_USER_EMAIL` / `SEED_USER_PASSWORD`).
+- **Production:** the demo login never exists, because the seed script refuses to run there. Create
+  real accounts with `npm run user:create -- --email you@example.com --name "Your Name"`, pointed
+  at the production database through the SSH tunnel. The password is typed at a hidden prompt
+  (min 12 characters, entered twice), never passed as an argument, and only its scrypt hash is
+  stored. Running it again for the same email resets that user's password.
 
 ```bash
 curl -c jar.txt -X POST localhost:3000/api/auth/login \
@@ -1092,21 +1098,32 @@ amount for external IPv4 addresses. Removing it would need Cloud NAT, which cost
 
 **2. Firewall.** The `default` network already allows all traffic _within_ the VPC
 (`default-allow-internal`), so Cloud Run's Direct VPC egress can reach port 27017. **Make sure no
-rule opens 27017 to `0.0.0.0/0`.** For a custom VPC, add only:
+rule opens 27017 to `0.0.0.0/0`.** Then close what the default network leaves open to the internet.
+Bots start probing a new VM's SSH within minutes.
+
+```bash
+gcloud services enable iap.googleapis.com
+gcloud compute firewall-rules delete default-allow-rdp          # Windows remote desktop: not needed
+gcloud compute firewall-rules update default-allow-ssh --source-ranges=35.235.240.0/20
+```
+
+SSH is then reachable only through **Identity-Aware Proxy** (`gcloud compute ssh --tunnel-through-iap`),
+authenticated with your Google account and IAM. Port 22 is closed to everyone else, which was
+checked from outside. For a custom VPC, add only:
 
 ```bash
 gcloud compute firewall-rules create allow-mongo-from-run --network=default \
   --allow=tcp:27017 --source-ranges=10.128.0.0/20 --target-tags=mongo
 ```
 
-**3. On the VM** (`gcloud compute ssh mongo --zone=us-central1-a`):
+**3. On the VM** (`gcloud compute ssh mongo --zone=us-central1-a --tunnel-through-iap`):
 
 - Install Docker Engine and the Compose plugin from
   [Docker's Debian instructions](https://docs.docker.com/engine/install/debian/).
 - Add a 1 GB swap file, so a memory spike slows MongoDB down instead of the OS killing it:
   `sudo fallocate -l 1G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile`
   (add it to `/etc/fstab` to keep it after reboots).
-- Copy the bundle (`gcloud compute scp --recurse deploy/mongo mongo:~ --zone=us-central1-a`),
+- Copy the bundle (`gcloud compute scp --recurse deploy/mongo mongo:~ --zone=us-central1-a --tunnel-through-iap`),
   then:
 
 ```bash
@@ -1158,6 +1175,39 @@ sudo docker compose exec -T mongo mongorestore -u "$MONGO_ROOT_USERNAME" -p "$MO
   --archive=/backups/contacts-STAMP.archive.gz --gzip --drop --nsInclude='contacts.*'
 ```
 
+**Connecting with MongoDB Compass (or mongosh).** MongoDB has no public port, so connect
+through an SSH tunnel. Nothing new is opened in the firewall:
+
+```bash
+# Terminal 1: keep this running. Local port 27019 forwards to MongoDB on the VM's private IP.
+gcloud compute ssh mongo --zone=us-central1-a --tunnel-through-iap -- -N -L 127.0.0.1:27019:10.128.0.2:27017
+
+# Terminal 2: the root password, from Secret Manager
+gcloud secrets versions access latest --secret=contacts-mongo-root-password
+```
+
+Then in Compass, connect to
+`mongodb://root:PASSWORD@localhost:27019/?authSource=admin&directConnection=true`.
+
+- **Port:** 27019, so it doesn't clash with the local dev MongoDB on 27017.
+- **`10.128.0.2`** is the VM's private IP (`MONGO_BIND_IP` in `/opt/mongo/.env`).
+- **Compass's built-in SSH option doesn't work here**, by design. Port 22 is closed to the internet,
+  and SSH only goes through Identity-Aware Proxy, which Compass can't do. Use the `gcloud` tunnel
+  above and a plain Compass connection to `localhost:27019` (Proxy/SSH: None).
+- **Root can change or delete production data.** For browsing only, create a read-only user once
+  (interactively, so the password is typed at a prompt, not stored in shell history), and connect
+  as that user with `authSource=contacts` instead:
+
+  ```bash
+  gcloud compute ssh mongo --zone=us-central1-a --tunnel-through-iap
+  # on the VM:
+  cd /opt/mongo && sudo bash
+  set -a; . ./.env; set +a
+  docker compose exec mongo mongosh -u "$MONGO_ROOT_USERNAME" -p "$MONGO_ROOT_PASSWORD" --authenticationDatabase admin contacts
+  # in mongosh:
+  db.createUser({ user: 'compass_ro', pwd: passwordPrompt(), roles: [{ role: 'read', db: 'contacts' }] })
+  ```
+
 **Upkeep:**
 
 - Install `unattended-upgrades` for OS security patches.
@@ -1183,6 +1233,26 @@ sudo docker compose exec -T mongo mongorestore -u "$MONGO_ROOT_USERNAME" -p "$MO
 - the production image connects as the app user, reports ready, and never logs the password
 
 The GCP steps above (VM, firewall, Direct VPC egress) haven't been run here.
+
+#### Security checklist (production)
+
+What was locked down, and checked against the live project, before the first deploy:
+
+| Area               | State                                                                                                                                                                                       |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| MongoDB network    | Listens only on the VM's private IP. Port 27017 is **unreachable from the internet** (tested from outside); reachable only inside the VPC                                                   |
+| MongoDB auth       | Authorization on. The app uses `contacts_app` (readWrite + dbAdmin on `contacts` only). Root is used only by you, through the tunnel                                                        |
+| SSH to the VM      | **Only through Identity-Aware Proxy** (Google login + IAM). Port 22 is closed to the internet (tested), with key-only auth and root login disabled. The RDP rule is deleted                 |
+| VM                 | Automatic security updates on, swap, restart policy `unless-stopped`, `.env` mode 600 owned by root                                                                                         |
+| Secrets            | Only in Secret Manager. The runtime account can read just the JWT secret and the Mongo URL. The root password is readable only by project owners. None are in the image, the repo or GitHub |
+| GitHub → GCP       | Workload Identity Federation, no stored keys. **Only jobs in the `production` environment on `main` of this repo** can get credentials, so pull requests, branches and forks can't          |
+| Deploy permissions | `run.admin`, `artifactregistry.writer`, `compute.networkUser`, and acting as the runtime account. Nothing else                                                                              |
+| Backups            | Bucket with uniform access and **public access prevention enforced**. The VM can write and read but not delete; a 30-day lifecycle rule cleans up                                           |
+| Images             | Private Artifact Registry, with a cleanup policy (keep the 10 newest)                                                                                                                       |
+| App                | Strict CSP and HSTS, Secure + SameSite=Strict httpOnly cookie, docs off, login rate limit exact with `CLOUD_RUN_MAX_INSTANCES=1`, no default accounts (`user:create`)                       |
+
+Worth adding later: required reviewers on the GitHub `production` environment (a manual approval
+before each deploy), and Cloud Armor rate limits if the app grows.
 
 #### Not verified
 
