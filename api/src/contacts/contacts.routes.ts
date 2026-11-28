@@ -24,6 +24,10 @@ const errors = { '4xx': ApiErrorSchema, '5xx': ApiErrorSchema };
 export const contactsRoutes: FastifyPluginAsyncTypebox = async (app) => {
   const repo = new ContactsRepository(app.mongo.db);
 
+  // Every contacts route needs a session. Running in onRequest means an unauthenticated caller
+  // gets 401 before the body is parsed or validated, so it learns nothing about the API's rules.
+  app.addHook('onRequest', app.authenticate);
+
   app.get(
     '/contacts',
     {

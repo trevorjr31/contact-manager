@@ -8,6 +8,9 @@ import { genReqId } from './http/correlation.js';
 import { errorHandler, notFoundHandler } from './http/errors.js';
 import { validatorCompiler } from './http/validation.js';
 import { contactsRoutes } from './contacts/contacts.routes.js';
+import rateLimit from '@fastify/rate-limit';
+import { authPlugin } from './auth/auth.plugin.js';
+import { authRoutes } from './auth/auth.routes.js';
 
 export interface AppDeps {
   /** An existing Mongo connection. If omitted, the app connects with `config.mongoUrl`. */
@@ -53,6 +56,10 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
   // Liveness probe. A readiness check that also pings MongoDB comes in step 5.
   app.get(`${API_PREFIX}/health`, async () => ({ status: 'ok' }));
 
+  // Off globally; individual routes opt in (currently only login).
+  await app.register(rateLimit, { global: false });
+  await app.register(authPlugin, { config });
+  await app.register(authRoutes, { prefix: API_PREFIX, config });
   await app.register(contactsRoutes, { prefix: API_PREFIX });
 
   return app;

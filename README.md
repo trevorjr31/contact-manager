@@ -28,6 +28,11 @@ Fastify REST API and MongoDB storage, all written in TypeScript.
 │   │   ├── config.ts       # env-based config, validated at startup
 │   │   ├── server.ts       # entry point: refuses to start with pending migrations, graceful shutdown
 │   │   ├── migrate.ts      # migration CLI (npm run db:migrate)
+│   │   ├── auth/
+│   │   │   ├── auth.plugin.ts      # cookie + JWT setup, app.authenticate hook
+│   │   │   ├── auth.routes.ts      # login / logout / me
+│   │   │   ├── password.ts         # scrypt hashing
+│   │   │   └── users.repository.ts
 │   │   ├── http/
 │   │   │   ├── validation.ts  # Ajv compilers: strict for bodies, coercing for query/params
 │   │   │   ├── errors.ts      # error envelope + domain error → HTTP status mapping
@@ -71,7 +76,7 @@ npm install
 cp api/.env.example api/.env   # optional; the defaults match docker-compose
 npm run db:up                  # start MongoDB in Docker
 npm run db:migrate             # create collection + indexes (dev also does this on start)
-npm run db:seed -- --reset     # optional: 200 fake contacts
+npm run db:seed -- --reset     # 200 fake contacts + the demo login (see "Authentication")
 npm run dev                    # build shared, migrate, then shared (watch) + API :3000 + UI :5173
 ```
 
@@ -95,14 +100,19 @@ Open http://localhost:5173. The placeholder page shows whether it can reach the 
 
 The API reads only environment variables, and an invalid value stops it at startup.
 
-| Variable         | Default                              | Notes                                                         |
-| ---------------- | ------------------------------------ | ------------------------------------------------------------- |
-| `NODE_ENV`       | `development`                        | `development` \| `test` \| `production`                       |
-| `HOST`           | `0.0.0.0`                            |                                                               |
-| `PORT`           | `3000`                               |                                                               |
-| `LOG_LEVEL`      | `info`                               | pino levels, or `silent`                                      |
-| `MONGO_URL`      | `mongodb://localhost:27017/contacts` | The database name comes from the URL path                     |
-| `MONGO_TEST_URL` | `mongodb://localhost:27017`          | Tests only. Each test file creates and drops its own database |
+| Variable                                 | Default                              | Notes                                                              |
+| ---------------------------------------- | ------------------------------------ | ------------------------------------------------------------------ |
+| `NODE_ENV`                               | `development`                        | `development` \| `test` \| `production`                            |
+| `HOST`                                   | `0.0.0.0`                            |                                                                    |
+| `PORT`                                   | `3000`                               |                                                                    |
+| `LOG_LEVEL`                              | `info`                               | pino levels, or `silent`                                           |
+| `MONGO_URL`                              | `mongodb://localhost:27017/contacts` | The database name comes from the URL path                          |
+| `MONGO_TEST_URL`                         | `mongodb://localhost:27017`          | Tests only. Each test file creates and drops its own database      |
+| `JWT_SECRET`                             | dev-only constant                    | **Required in production**, ≥ 32 chars (`openssl rand -base64 48`) |
+| `SESSION_TTL_SECONDS`                    | `3600`                               | Session (JWT + cookie) lifetime, 60s–7d                            |
+| `COOKIE_SECURE`                          | `true` in production, else `false`   | `Secure` flag on the session cookie                                |
+| `LOGIN_RATE_LIMIT_PER_MINUTE`            | `10`                                 | Login attempts per client IP per minute                            |
+| `SEED_USER_EMAIL` / `SEED_USER_PASSWORD` | see `api/.env.example`               | Demo login created by `npm run db:seed`                            |
 
 ## API
 
@@ -110,14 +120,77 @@ Every route is under `/api`. Request and response schemas are defined once, as T
 [`shared/src/contacts.ts`](shared/src/contacts.ts). The UI will reuse the same schemas for
 client-side validation. A generated OpenAPI document comes in step 5.
 
-| Method | Path                | Success                             | Errors                       |
-| ------ | ------------------- | ----------------------------------- | ---------------------------- |
-| GET    | `/api/contacts`     | `200` page of contacts              | 400                          |
-| POST   | `/api/contacts`     | `201` contact, `Location`, `ETag`   | 400, 409, 413, 415, 422      |
-| GET    | `/api/contacts/:id` | `200` contact, `ETag`               | 400, 404                     |
-| PUT    | `/api/contacts/:id` | `200` contact, new `ETag`           | 400, 404, 409, 412, 422, 428 |
-| DELETE | `/api/contacts/:id` | `204`                               | 400, 404, 412                |
-| GET    | `/api/health`       | `200 { "status": "ok" }` (liveness) |                              |
+| Method | Path                | Auth | Success                             | Errors                            |
+| ------ | ------------------- | ---- | ----------------------------------- | --------------------------------- |
+| POST   | `/api/auth/login`   | –    | `200` session, sets cookie          | 401, 422, 429                     |
+| POST   | `/api/auth/logout`  | –    | `204`, clears cookie                |                                   |
+| GET    | `/api/auth/me`      | ✔    | `200` session                       | 401                               |
+| GET    | `/api/contacts`     | ✔    | `200` page of contacts              | 400, 401                          |
+| POST   | `/api/contacts`     | ✔    | `201` contact, `Location`, `ETag`   | 400, 401, 409, 413, 415, 422      |
+| GET    | `/api/contacts/:id` | ✔    | `200` contact, `ETag`               | 400, 401, 404                     |
+| PUT    | `/api/contacts/:id` | ✔    | `200` contact, new `ETag`           | 400, 401, 404, 409, 412, 422, 428 |
+| DELETE | `/api/contacts/:id` | ✔    | `204`                               | 400, 401, 404, 412                |
+| GET    | `/api/health`       | –    | `200 { "status": "ok" }` (liveness) |                                   |
+
+### Authentication
+
+Accounts are provisioned (seeded), with no sign-up. `npm run db:seed` creates or resets a demo
+login. Its credentials are in [`api/.env.example`](api/.env.example) (`SEED_USER_EMAIL` /
+`SEED_USER_PASSWORD`) and can be overridden through those variables.
+
+```bash
+curl -c jar.txt -X POST localhost:3000/api/auth/login \
+  -H 'content-type: application/json' -d '{"email":"…","password":"…"}'
+curl -b jar.txt 'localhost:3000/api/contacts?q=smith'
+```
+
+| Endpoint                | Body / response                                                                               |
+| ----------------------- | --------------------------------------------------------------------------------------------- |
+| `POST /api/auth/login`  | `{ email, password }`, returns `{ user: { id, email, name }, expiresAt }` and sets the cookie |
+| `GET /api/auth/me`      | `{ user, expiresAt }` for the current session. The UI calls this on load                      |
+| `POST /api/auth/logout` | Clears the cookie. Always `204`                                                               |
+
+**How a session works**
+
+- **The session is a signed JWT (HS256) in a `session` cookie** with `HttpOnly`,
+  `SameSite=Strict`, `Path=/api`, `Max-Age` equal to the session TTL, and `Secure` in production.
+  The token is never in a response body, so page JavaScript can't read it, and neither can
+  injected XSS code.
+- **Claims are minimal:** `sub` (user id), `iat`, `exp`, `iss=contacts-api`, `aud=contacts-web`.
+  Verification pins the algorithm, issuer and audience, which rejects `alg: none` and tokens
+  minted for another service.
+- **Cookie only.** An `Authorization: Bearer` header is not accepted. Supporting it would mean
+  handing the token to JavaScript at login, which undoes the point of `HttpOnly`. Scripts can use
+  a cookie jar, as in the curl example above.
+- **CSRF protection** comes from two things together:
+  - `SameSite=Strict`: browsers never attach the cookie to a request started by another site.
+  - JSON only: the API parses only `application/json`. A cross-site HTML form can only send
+    `x-www-form-urlencoded`, `multipart` or `text/plain`, and those get 415. JSON can only come
+    from same-origin `fetch`.
+
+  A CSRF token would add a third layer, which is worth adding if the API is ever served
+  cross-origin.
+
+- **No roles.** Any signed-in user can do everything, so the only auth failure is 401.
+
+**Login hardening**
+
+- **Passwords are hashed with scrypt** from Node's standard library, with a per-user random salt.
+  The parameters are stored with each hash so they can be raised later.
+- **Unknown emails cost the same as wrong passwords.** One scrypt verification always runs, and
+  the error is the same `INVALID_CREDENTIALS` either way. Timing and messages therefore don't
+  reveal which emails have accounts.
+- **Rate limited:** `LOGIN_RATE_LIMIT_PER_MINUTE` (default 10) attempts per IP per minute, then
+  `429` with `Retry-After`.
+- **Bounded cost:** passwords longer than 256 characters are rejected before hashing, so a huge
+  password can't tie up the server.
+
+**Where each check happens**
+
+- **Contacts routes** check the session in an `onRequest` hook. An unauthenticated request is
+  rejected with 401 before its body is parsed or validated.
+- **`/auth/me`** also looks the user up in the database. A deleted account is signed out (with
+  the cookie cleared) at its next page load.
 
 ### Contact
 
@@ -199,6 +272,8 @@ Every non-2xx response has the same body:
 | Status | `code`                   | When                                                                      |
 | ------ | ------------------------ | ------------------------------------------------------------------------- |
 | 400    | `INVALID_REQUEST`        | Malformed JSON, or a bad query parameter, path id or `If-Match` header    |
+| 401    | `UNAUTHENTICATED`        | No session cookie, or an invalid or expired one                           |
+| 401    | `INVALID_CREDENTIALS`    | Login with a wrong email or password (deliberately doesn't say which)     |
 | 404    | `NOT_FOUND`              | Unknown contact or route                                                  |
 | 409    | `DUPLICATE_EMAIL`        | Email already belongs to another contact                                  |
 | 412    | `VERSION_CONFLICT`       | `If-Match` is stale                                                       |
@@ -206,6 +281,7 @@ Every non-2xx response has the same body:
 | 415    | `UNSUPPORTED_MEDIA_TYPE` | Body that isn't `application/json`                                        |
 | 422    | `VALIDATION_FAILED`      | Valid JSON that breaks field rules. Every failing field is listed at once |
 | 428    | `PRECONDITION_REQUIRED`  | `PUT` without `If-Match`                                                  |
+| 429    | `RATE_LIMITED`           | Too many login attempts. See `Retry-After`                                |
 | 500    | `INTERNAL_ERROR`         | Unexpected error. Details are logged, never returned                      |
 
 - **400 vs 422.** 400 means the request itself is malformed (syntax, URL, headers). 422 means
@@ -346,6 +422,8 @@ npm run db:seed -- --count 500 --seed 42 --reset
   per-row suffix (`name.123@domain`) to guarantee uniqueness.
 - **Inserts are batched** (`insertMany`, 1,000 per batch, `ordered: false`). 10,000 contacts take
   about 0.4s locally, so the script doubles as a realistic data set for checking query speed.
+- **Demo user:** every run also creates (or resets the password of) the demo login from
+  `SEED_USER_EMAIL` / `SEED_USER_PASSWORD`. `--reset` never deletes users.
 - **Guards:** it refuses to run when `NODE_ENV=production` or when migrations are pending.
 - **Determinism:** the same `--seed` repeats the people, but timestamps are relative to "now",
   so they shift between days. Tests pass a fixed `refDate`.
@@ -362,7 +440,7 @@ are isolated and can run in parallel. A real engine is used on purpose: uniquene
 validator behaviour and query plans are exactly what these tests check, and an in-memory fake
 wouldn't prove them.
 
-Current coverage (91 tests):
+Current coverage (114 tests):
 
 - migrations: idempotent, expected indexes, validator rejects malformed docs
 - repository: input normalization, case-insensitive email uniqueness, concurrent duplicate
@@ -375,6 +453,11 @@ Current coverage (91 tests):
   415, every invalid query parameter (400), If-Match required, stale or unsupported (428, 412,
   400), conditional delete, correlation id reuse and replacement, unknown route 404, and a 500
   that hides internal details
+- auth: scrypt hash and verify, salting; login cookie attributes, and the token never appearing
+  in the body; case-insensitive email; identical 401 for a wrong password or an unknown email;
+  `me` with a valid, missing, tampered, bearer-only, expired, wrong-audience or wrong-issuer
+  token, or a deleted user; logout clears the cookie; 429 after the limit; every contacts route
+  returns 401 without a session, before body validation
 - seed: deterministic output, every generated row valid, unique emails, planted ties, batched
   insert, duplicate skip on re-run, reset
 
@@ -410,6 +493,20 @@ Current coverage (91 tests):
   status codes, and the data layer can be tested without HTTP.
 - **Offset pagination**, because the brief specifies `page`/`pageSize`. Deep pages cost
   `O(skip)`. At scale I'd switch to keyset (cursor) pagination on the same indexes.
+- **Stateless JWT sessions, not server-side sessions.** No session store to run, and every API
+  instance can verify a request on its own. The cost is that a token can't be revoked before it
+  expires: logout clears the browser's cookie, but a copied token keeps working until `exp`
+  (1 hour by default). Fixes, if needed: shorter access tokens plus a refresh token, or a
+  per-user `tokenVersion` checked on each request (one indexed read).
+- **No refresh tokens.** When the session expires, the user signs in again. The UI will catch the
+  401 and send them to the login page, keeping the page they were on.
+- **scrypt at N=2^15 (32 MiB, about 50ms).** OWASP's minimum is N=2^17 (128 MiB). I chose a
+  lower memory cost so a burst of logins can't exhaust a small container. Raising it is a
+  config change, because the parameters are stored with each hash. With a native build
+  available, argon2id would be the first choice.
+- **The rate limit is in memory, per instance.** That's fine for one instance. With more, the
+  counter needs a shared store (`@fastify/rate-limit` supports Redis), or the limit should move
+  to the gateway or WAF.
 - **UUID v4 ids.** Random UUIDs spread inserts across the `_id` index instead of appending at one
   end. That doesn't matter at this scale. UUID v7 would keep insert order if it ever did.
 
@@ -424,6 +521,8 @@ Current coverage (91 tests):
       structured errors with correlation IDs, pagination/search/sort parameters
 - [x] **4. Optimistic concurrency over HTTP:** `ETag`, `If-Match` required on PUT (428/412).
       Done together with step 3, since the repository already supported versions
+- [x] **Auth:** seeded users, scrypt passwords, JWT in an httpOnly SameSite=Strict cookie,
+      login/logout/me, rate-limited login, every contacts route protected
 - [ ] 5. OpenAPI contract and operability (readiness check, structured logging review, metrics)
 - [ ] 6. Web UI
 - [ ] 7. Test suite (UI, e2e; API integration tests are already in place)
@@ -431,9 +530,9 @@ Current coverage (91 tests):
 
 ## Known gaps / next steps
 
-- No authentication or authorization yet. The brief asks the UI to handle an "authorization"
-  state, so how the API is secured needs deciding before step 6.
+- Sessions can't be revoked server-side before they expire (see trade-offs).
 - No OpenAPI document is served yet (step 5). The route schemas already carry everything it
   needs.
-- No rate limiting yet (step 5 or 8).
+- Only login is rate limited. A general per-user limit on the API would come with deployment
+  (step 8).
 - `npm test` needs MongoDB running. CI will start it as a service container (step 8).

@@ -7,7 +7,7 @@ import pino from 'pino';
 import { loadConfig } from '../src/config.js';
 import { connectMongo } from '../src/db/mongo.js';
 import { pendingMigrations } from '../src/db/migrations/index.js';
-import { seedContacts } from './seed-data.js';
+import { seedContacts, seedDemoUser } from './seed-data.js';
 
 const { values } = parseArgs({
   options: {
@@ -51,6 +51,8 @@ try {
   } else {
     const started = Date.now();
     const result = await seedContacts(db, { count, seed, reset: values.reset });
+    const user = await seedDemoUser(db);
+    log.info({ email: user.email }, 'demo user ready (password: see README / SEED_USER_PASSWORD)');
     log.info(
       { db: db.databaseName, count, seed, ...result, ms: Date.now() - started },
       'seed complete',

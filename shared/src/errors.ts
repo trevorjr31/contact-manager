@@ -6,6 +6,10 @@ export const ERROR_CODES = {
   INVALID_REQUEST: 'INVALID_REQUEST',
   /** 422: well-formed body that breaks a field rule. `details` lists each field. */
   VALIDATION_FAILED: 'VALIDATION_FAILED',
+  /** 401: no session, or the session is invalid or expired. Sign in again. */
+  UNAUTHENTICATED: 'UNAUTHENTICATED',
+  /** 401: login with a wrong email or password (deliberately doesn't say which). */
+  INVALID_CREDENTIALS: 'INVALID_CREDENTIALS',
   /** 404 */
   NOT_FOUND: 'NOT_FOUND',
   /** 409: email already used by another contact. */
@@ -14,6 +18,8 @@ export const ERROR_CODES = {
   VERSION_CONFLICT: 'VERSION_CONFLICT',
   /** 428: a write that needs If-Match was sent without it. */
   PRECONDITION_REQUIRED: 'PRECONDITION_REQUIRED',
+  /** 429: too many requests (login attempts). See the Retry-After header. */
+  RATE_LIMITED: 'RATE_LIMITED',
   /** 413 */
   PAYLOAD_TOO_LARGE: 'PAYLOAD_TOO_LARGE',
   /** 415 */

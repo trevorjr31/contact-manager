@@ -1,12 +1,13 @@
 import type { Db } from 'mongodb';
 import { MongoServerError } from 'mongodb';
 import { contactsCollection } from './001-contacts-collection.js';
+import { usersCollection } from './002-users-collection.js';
 import type { Migration } from './types.js';
 
 export type { Migration };
 
 /** Every migration, in order. Append new ones here; never edit or reorder applied ones. */
-export const migrations: readonly Migration[] = [contactsCollection];
+export const migrations: readonly Migration[] = [contactsCollection, usersCollection];
 
 const LEDGER = '_migrations';
 

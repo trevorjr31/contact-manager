@@ -10,6 +10,19 @@ import {
   type ContactInput,
 } from '../src/contacts/contact.model.js';
 import { CONTACTS_COLLECTION } from '../src/contacts/contacts.repository.js';
+import { UsersRepository, type User } from '../src/auth/users.repository.js';
+
+/** Demo login, also documented in the README. Override with SEED_USER_EMAIL / SEED_USER_PASSWORD. */
+export const DEMO_USER = {
+  email: process.env.SEED_USER_EMAIL || 'demo@example.com',
+  name: 'Demo User',
+  password: process.env.SEED_USER_PASSWORD || 'contacts-demo-password',
+};
+
+/** Creates the demo user, or resets their password. Safe to run repeatedly. */
+export function seedDemoUser(db: Db, user = DEMO_USER): Promise<User> {
+  return new UsersRepository(db).upsert(user);
+}
 
 export interface GenerateOptions {
   count: number;

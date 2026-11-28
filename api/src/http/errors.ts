@@ -63,6 +63,14 @@ function map(err: FastifyError | Error): Mapped {
       details: toFieldIssues(fe.validation, prefix),
     };
   }
+  if (fe.statusCode === 429) {
+    // From @fastify/rate-limit, which has already set the Retry-After header.
+    return {
+      status: 429,
+      code: ERROR_CODES.RATE_LIMITED,
+      message: 'Too many attempts. Please wait a minute and try again.',
+    };
+  }
   if (fe.statusCode === 413) {
     return {
       status: 413,

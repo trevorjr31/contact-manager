@@ -18,17 +18,21 @@ const valid = {
 describe('contacts API', () => {
   let ctx: Awaited<ReturnType<typeof createTestApp>>;
   let app: FastifyInstance;
-  const req = (opts: InjectOptions) => app.inject(opts);
+  // Every request is signed in unless a test overrides the cookie header.
+  const req = (opts: InjectOptions) =>
+    app.inject({ ...opts, headers: { cookie: ctx.cookie, ...opts.headers } });
   const create = (body: object = valid) =>
     req({ method: 'POST', url: '/api/contacts', payload: body });
 
   beforeAll(async () => {
-    ctx = await createTestApp();
-    app = ctx.app;
-    // A deliberately failing route, to check how unexpected errors are handled.
-    app.get('/api/__boom', async () => {
-      throw new Error('secret internal detail');
+    ctx = await createTestApp({
+      // A deliberately failing route, to check how unexpected errors are handled.
+      configure: (a) =>
+        a.get('/api/__boom', async () => {
+          throw new Error('secret internal detail');
+        }),
     });
+    app = ctx.app;
   });
   afterAll(async () => {
     await ctx.close();
@@ -300,6 +304,24 @@ describe('contacts API', () => {
       });
       expect((await del(c.id, '"1"')).statusCode).toBe(412);
       expect((await del(c.id, '"2"')).statusCode).toBe(204);
+    });
+  });
+
+  describe('authentication', () => {
+    it.each([
+      ['GET', '/api/contacts'],
+      ['POST', '/api/contacts'],
+      ['GET', `/api/contacts/${MISSING_ID}`],
+      ['PUT', `/api/contacts/${MISSING_ID}`],
+      ['DELETE', `/api/contacts/${MISSING_ID}`],
+    ] as const)('%s %s without a session is 401, before body validation', async (method, url) => {
+      const res = await app.inject({
+        method,
+        url,
+        ...((method === 'POST' || method === 'PUT') && { payload: {} }),
+      });
+      expect(res.statusCode).toBe(401);
+      expect(res.json()).toMatchObject({ code: 'UNAUTHENTICATED' });
     });
   });
 

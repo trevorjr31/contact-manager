@@ -8,10 +8,20 @@ export interface Config {
   port: number;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
   mongoUrl: string;
+  /** HMAC key for session JWTs (HS256). At least 32 characters; required in production. */
+  jwtSecret: string;
+  /** Session lifetime, for both the JWT `exp` and the cookie's Max-Age. */
+  sessionTtlSeconds: number;
+  /** `Secure` cookie flag. On by default in production; off for plain-http localhost in dev. */
+  cookieSecure: boolean;
+  /** Login attempts allowed per client IP per minute. */
+  loginRateLimitPerMinute: number;
 }
 
 const NODE_ENVS = ['development', 'test', 'production'] as const;
 const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
+/** Used only outside production, so local dev and tests work with no setup. */
+const DEV_JWT_SECRET = 'dev-only-insecure-jwt-secret-do-not-use-in-production';
 
 function oneOf<T extends string>(name: string, value: string, allowed: readonly T[]): T {
   if (!(allowed as readonly string[]).includes(value)) {
@@ -20,16 +30,49 @@ function oneOf<T extends string>(name: string, value: string, allowed: readonly 
   return value as T;
 }
 
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const port = Number(env.PORT ?? 3000);
-  if (!Number.isInteger(port) || port < 0 || port > 65535) {
-    throw new Error(`Invalid PORT="${env.PORT}"`);
+function int(name: string, raw: string | undefined, fallback: number, min: number, max: number) {
+  const value = raw === undefined || raw === '' ? fallback : Number(raw);
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`Invalid ${name}="${raw}"; expected an integer from ${min} to ${max}`);
   }
+  return value;
+}
+
+function bool(name: string, raw: string | undefined, fallback: boolean): boolean {
+  if (raw === undefined || raw === '') return fallback;
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  throw new Error(`Invalid ${name}="${raw}"; expected true or false`);
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const nodeEnv = oneOf('NODE_ENV', env.NODE_ENV ?? 'development', NODE_ENVS);
+  const isProd = nodeEnv === 'production';
+
+  const jwtSecret = env.JWT_SECRET || (isProd ? '' : DEV_JWT_SECRET);
+  if (jwtSecret.length < 32) {
+    throw new Error(
+      isProd
+        ? 'JWT_SECRET is required in production and must be at least 32 characters'
+        : 'JWT_SECRET must be at least 32 characters',
+    );
+  }
+
   return {
-    nodeEnv: oneOf('NODE_ENV', env.NODE_ENV ?? 'development', NODE_ENVS),
+    nodeEnv,
     host: env.HOST ?? '0.0.0.0',
-    port,
+    port: int('PORT', env.PORT, 3000, 0, 65535),
     logLevel: oneOf('LOG_LEVEL', env.LOG_LEVEL ?? 'info', LOG_LEVELS),
     mongoUrl: env.MONGO_URL ?? 'mongodb://localhost:27017/contacts',
+    jwtSecret,
+    sessionTtlSeconds: int('SESSION_TTL_SECONDS', env.SESSION_TTL_SECONDS, 3600, 60, 7 * 86400),
+    cookieSecure: bool('COOKIE_SECURE', env.COOKIE_SECURE, isProd),
+    loginRateLimitPerMinute: int(
+      'LOGIN_RATE_LIMIT_PER_MINUTE',
+      env.LOGIN_RATE_LIMIT_PER_MINUTE,
+      10,
+      1,
+      10_000,
+    ),
   };
 }
