@@ -75,6 +75,8 @@ the API and the client in containers, with live reload. See
 ├── e2e/                    # Playwright end-to-end + axe accessibility specs
 ├── load/                   # k6 load tests (main mix, contention, login) + slow-query report
 ├── deploy/
+│   ├── gcp-setup.sh        # one-time GCP setup (APIs, registry, secrets, IAM, Workload Identity Federation)
+│   ├── gcp-mongo-vm.sh     # one-time MongoDB VM setup (VM, backups, Mongo URL secret)
 │   ├── mongo/              # production MongoDB for its own VM: compose, config, app-user init, backups
 │   └── artifact-registry-cleanup.json # keeps the 10 newest images, deletes the rest after 14 days
 ├── playwright.config.ts    # e2e stack: API :3100 + built UI :5174 + contacts_e2e database
@@ -930,7 +932,17 @@ by URL.
 
 #### One-time setup
 
-Replace `PROJECT`, `REGION` (e.g. `europe-west2`) and `OWNER/REPO`.
+**The quick way:** two scripts in Cloud Shell do everything below and print the GitHub variable
+values. They're safe to re-run, and they never print passwords.
+
+```bash
+git clone https://github.com/trevorjr31/contact-manager.git && cd contact-manager
+PROJECT_ID=your-project-id bash deploy/gcp-setup.sh      # APIs, registry, JWT secret, IAM, Workload Identity Federation
+PROJECT_ID=your-project-id bash deploy/gcp-mongo-vm.sh   # MongoDB VM, backups, Mongo URL secret
+```
+
+The manual commands, to see or adapt what the scripts do. Replace `PROJECT`, `REGION` (e.g.
+`us-central1`) and `OWNER/REPO`:
 
 ```bash
 gcloud config set project PROJECT
