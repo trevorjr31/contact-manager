@@ -21,6 +21,8 @@
     "test:e2e": "playwright test",
     "db:up": "docker compose up -d mongo",
     "db:down": "docker compose down",
+    "docker:dev": "docker compose --profile dev up",
+    "docker:dev:down": "docker compose --profile dev down",
     "db:migrate": "npm run migrate -w @contacts/api",
     "db:seed": "npm run seed -w @contacts/api --",
     "openapi": "npm run build -w @contacts/shared && npm run openapi -w @contacts/api --"

@@ -6,10 +6,10 @@ Fastify REST API and MongoDB storage, all written in TypeScript.
 > **Status:** all 8 planned steps are done. See [Progress](#progress), and
 > [What I'd do next](#what-id-do-next) for what was left out on purpose.
 
-**Quick start (whole app in Docker):**
-`JWT_SECRET=$(openssl rand -base64 48) docker compose --profile app up --build`, then open
-http://localhost:8080. To get demo data and a login, run `npm install && npm run db:seed` first
-(see [Run locally](#run-locally)).
+**Quick start (only Docker needed):** `docker compose --profile dev up`, then open
+http://localhost:5173 and sign in with the demo login from `api/.env.example`. This runs MongoDB,
+the API and the client in containers, with live reload. See
+[Run in Docker](#run-in-docker-no-local-nodejs).
 
 ## Tech stack
 
@@ -76,7 +76,7 @@ http://localhost:8080. To get demo data and a login, run `npm install && npm run
 ├── playwright.config.ts    # e2e stack: API :3100 + built UI :5174 + contacts_e2e database
 ├── Dockerfile              # multi-stage production image (API serves the built UI)
 ├── .github/workflows/ci.yml # checks, tests, e2e, Docker smoke test
-├── docker-compose.yml      # local MongoDB, plus the full app under the `app` profile
+├── docker-compose.yml      # MongoDB; `dev` profile (API + client containers, live reload); `app` profile (production image)
 └── tsconfig.base.json      # shared strict compiler settings
 ```
 
@@ -105,21 +105,58 @@ npm run dev                    # build shared, migrate, then shared (watch) + AP
 Open http://localhost:5173 and sign in with the demo login from `api/.env.example`
 (`SEED_USER_EMAIL` / `SEED_USER_PASSWORD`).
 
+### Run in Docker (no local Node.js)
+
+The same development setup, entirely in containers: MongoDB, the **API** and the **web client**,
+each in its own container. Your checkout is mounted into them, so edits reload live.
+
+```bash
+docker compose --profile dev up     # or: npm run docker:dev
+```
+
+| Container   | What it does                                                                                            | URL                       |
+| ----------- | ------------------------------------------------------------------------------------------------------- | ------------------------- |
+| `mongo`     | MongoDB 7 (data kept in the `mongo-data` volume)                                                        | `localhost:27017`         |
+| `dev-deps`  | Runs `npm ci` into Linux-only `node_modules` volumes, then exits                                        |                           |
+| `dev-setup` | Builds `shared`, applies migrations, seeds 200 contacts and the demo login, then exits (idempotent)     |                           |
+| `api`       | Fastify with live reload (`tsx watch`), plus a watcher that rebuilds `shared`. Healthcheck on readiness | http://localhost:3000     |
+| `web`       | Vite dev server with hot reload. Proxies `/api` to the `api` container, so it's still one origin        | **http://localhost:5173** |
+
+- **Startup order is enforced:** dependencies, then setup, then the API is healthy, then the
+  client. The first run also fills the `node_modules` volumes with `npm ci` (about 20s
+  here); later runs start in a few seconds.
+- **Live reload:** editing `api/src` restarts the API, and editing `web/src` hot-updates the
+  page. Both were checked working through the container mounts.
+- **Host `node_modules` are never used** inside the containers. They hold macOS/Windows
+  binaries (esbuild, rolldown) that don't run on Linux. Run `docker compose --profile dev down
+-v` to wipe the Linux volumes, e.g. after a dependency change if `npm ci` misbehaves.
+- **Ports clash** with `npm run dev` on your machine. Stop one, or move the containers with
+  `DEV_API_PORT=3400 DEV_WEB_PORT=5400 docker compose --profile dev up`.
+- **The dev database is shared** with the host setup (the same `contacts` database in the same
+  `mongo` container), so the two setups see the same data.
+- **Stop it** with Ctrl+C, or `npm run docker:dev:down`. That also stops MongoDB; its data
+  stays in the volume.
+
+The production image is a separate profile (`--profile app`, on :8080). See
+[Production image](#production-image).
+
 ### Scripts (run from the repo root)
 
-| Script                 | What it does                                                                       |
-| ---------------------- | ---------------------------------------------------------------------------------- |
-| `npm run dev`          | Builds `shared`, runs migrations, then runs all three packages in watch mode       |
-| `npm run build`        | Production build of every package                                                  |
-| `npm run typecheck`    | `tsc --noEmit` in every package                                                    |
-| `npm run lint`         | ESLint across the repo                                                             |
-| `npm run format`       | Prettier write (`format:check` for CI)                                             |
-| `npm test`             | API + web unit/integration tests (API tests need MongoDB, see [Testing](#testing)) |
-| `npm run test:e2e`     | Playwright end-to-end and accessibility tests against the real stack               |
-| `npm run db:up / down` | Start or stop the local MongoDB container                                          |
-| `npm run db:migrate`   | Apply pending migrations to `MONGO_URL`                                            |
-| `npm run db:seed`      | Insert fake contacts. See [Seed data](#seed-data)                                  |
-| `npm run openapi`      | Regenerate `api/openapi.json` (`-- --check` fails if it's out of date)             |
+| Script                    | What it does                                                                                      |
+| ------------------------- | ------------------------------------------------------------------------------------------------- |
+| `npm run dev`             | Builds `shared`, runs migrations, then runs all three packages in watch mode                      |
+| `npm run build`           | Production build of every package                                                                 |
+| `npm run typecheck`       | `tsc --noEmit` in every package                                                                   |
+| `npm run lint`            | ESLint across the repo                                                                            |
+| `npm run format`          | Prettier write (`format:check` for CI)                                                            |
+| `npm test`                | API + web unit/integration tests (API tests need MongoDB, see [Testing](#testing))                |
+| `npm run test:e2e`        | Playwright end-to-end and accessibility tests against the real stack                              |
+| `npm run db:up / down`    | Start or stop the local MongoDB container                                                         |
+| `npm run docker:dev`      | MongoDB + API + client in containers with live reload ([details](#run-in-docker-no-local-nodejs)) |
+| `npm run docker:dev:down` | Stop and remove the dev containers (data volumes are kept)                                        |
+| `npm run db:migrate`      | Apply pending migrations to `MONGO_URL`                                                           |
+| `npm run db:seed`         | Insert fake contacts. See [Seed data](#seed-data)                                                 |
+| `npm run openapi`         | Regenerate `api/openapi.json` (`-- --check` fails if it's out of date)                            |
 
 ### Configuration
 
