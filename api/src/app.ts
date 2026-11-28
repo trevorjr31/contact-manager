@@ -14,6 +14,8 @@ import { authRoutes } from './auth/auth.routes.js';
 import { healthRoutes } from './health/health.routes.js';
 import { openapiPlugin } from './http/openapi.js';
 import { AccessLogController, LOG_REDACT_PATHS } from './http/logging.js';
+import { securityPlugin } from './http/security.js';
+import { staticPlugin, wantsSpaShell } from './http/static.js';
 
 export interface AppDeps {
   /** An existing Mongo connection. If omitted, the app connects with `config.mongoUrl`. */
@@ -40,22 +42,36 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
     requestIdHeader: false, // genReqId reads and validates the header itself
     logController: new AccessLogController(),
     bodyLimit: BODY_LIMIT_BYTES,
+    // A hop count becomes a trust function: trust the N closest proxies.
+    trustProxy:
+      typeof config.trustProxy === 'number'
+        ? (_addr: string, hop: number) => hop < (config.trustProxy as number)
+        : config.trustProxy,
     // Drop requests that take longer than this to arrive in full (slow-loris protection).
     requestTimeout: 30_000,
   }).withTypeProvider<TypeBoxTypeProvider>();
 
   app.setValidatorCompiler(validatorCompiler);
   app.setErrorHandler(errorHandler);
-  app.setNotFoundHandler(notFoundHandler);
+  app.setNotFoundHandler((req, reply) => {
+    // With the UI served from here, a client-side route (`/contacts/123`) gets the SPA shell.
+    if (config.staticDir && wantsSpaShell(req.method, req.url, req.headers.accept)) {
+      return reply.header('cache-control', 'no-cache').sendFile('index.html');
+    }
+    return notFoundHandler(req, reply);
+  });
   // The API speaks only JSON. Without this, Fastify's built-in text/plain parser would let a
   // plain-text body through to validation (422) instead of a clear 415.
   app.removeContentTypeParser('text/plain');
 
   app.addHook('onRequest', async (req, reply) => {
     reply.header(CORRELATION_HEADER, req.id);
-    // Contacts are personal data: tell browsers and proxies never to store responses.
-    reply.header('cache-control', 'no-store');
+    // API responses hold personal data, so browsers and proxies must never store them.
+    // (Static UI files set their own caching; see http/static.ts.)
+    if (req.url.startsWith(API_PREFIX)) reply.header('cache-control', 'no-store');
   });
+
+  await app.register(securityPlugin, { config });
 
   await app.register(dbPlugin, deps.mongo ? { mongo: deps.mongo } : { url: config.mongoUrl });
 
@@ -67,6 +83,8 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
   await app.register(healthRoutes, { prefix: API_PREFIX });
   await app.register(authRoutes, { prefix: API_PREFIX, config });
   await app.register(contactsRoutes, { prefix: API_PREFIX });
+
+  if (config.staticDir) await app.register(staticPlugin, { root: config.staticDir });
 
   return app;
 }

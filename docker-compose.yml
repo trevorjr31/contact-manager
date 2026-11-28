@@ -1,3 +1,9 @@
+# Local MongoDB for development: `npm run db:up` (starts only `mongo`).
+#
+# The whole app as it runs in production (one container serving API + UI), plus a one-off
+# migration job:
+#   JWT_SECRET=$(openssl rand -base64 48) docker compose --profile app up --build
+#   → http://localhost:8080
 services:
   mongo:
     image: mongo:7.0
@@ -10,6 +16,37 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  # Release step: applies migrations, then exits. `app` starts only after it succeeds, the same
+  # ordering a real deploy pipeline enforces.
+  migrate:
+    profiles: [app]
+    build: .
+    image: contacts-app:local
+    command: ['node', 'api/dist/migrate.js']
+    environment: &app-env
+      MONGO_URL: mongodb://mongo:27017/contacts
+      # Required. Not enforced here with ${VAR:?}, because Compose checks variables for every
+      # service, which would break `npm run db:up`. Instead, the app refuses to start in production
+      # without a secret of at least 32 characters, with a clear error.
+      JWT_SECRET: ${JWT_SECRET:-}
+      # Plain http on localhost. Behind TLS in a real deployment, leave this at its default (true).
+      COOKIE_SECURE: 'false'
+      LOG_LEVEL: info
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  app:
+    profiles: [app]
+    image: contacts-app:local
+    init: true
+    ports:
+      - '8080:3000'
+    environment: *app-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
 
 volumes:
   mongo-data:

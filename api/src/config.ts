@@ -18,6 +18,17 @@ export interface Config {
   loginRateLimitPerMinute: number;
   /** Serve the OpenAPI document and Swagger UI. On by default outside production. */
   apiDocsEnabled: boolean;
+  /**
+   * Folder holding the built web UI (index.html + assets). When set, the API serves it on the
+   * same origin, as it does in the Docker image. Unset in dev, where Vite serves the UI.
+   */
+  staticDir: string | undefined;
+  /**
+   * Fastify `trustProxy`: which proxies' X-Forwarded-For to believe for the client IP. Behind a
+   * load balancer this must be set, or every request appears to come from the LB, and the login
+   * rate limit would throttle everyone together. `false` | `true` | hop count | comma-separated IPs/CIDRs.
+   */
+  trustProxy: boolean | number | string;
 }
 
 const NODE_ENVS = ['development', 'test', 'production'] as const;
@@ -47,6 +58,13 @@ function bool(name: string, raw: string | undefined, fallback: boolean): boolean
   throw new Error(`Invalid ${name}="${raw}"; expected true or false`);
 }
 
+function trustProxy(raw: string | undefined): boolean | number | string {
+  if (raw === undefined || raw === '' || raw === 'false') return false;
+  if (raw === 'true') return true;
+  if (/^\d+$/.test(raw)) return Number(raw);
+  return raw; // IPs / CIDRs, passed to Fastify as-is
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const nodeEnv = oneOf('NODE_ENV', env.NODE_ENV ?? 'development', NODE_ENVS);
   const isProd = nodeEnv === 'production';
@@ -70,6 +88,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     sessionTtlSeconds: int('SESSION_TTL_SECONDS', env.SESSION_TTL_SECONDS, 3600, 60, 7 * 86400),
     cookieSecure: bool('COOKIE_SECURE', env.COOKIE_SECURE, isProd),
     apiDocsEnabled: bool('API_DOCS_ENABLED', env.API_DOCS_ENABLED, !isProd),
+    staticDir: env.STATIC_DIR || undefined,
+    trustProxy: trustProxy(env.TRUST_PROXY),
     loginRateLimitPerMinute: int(
       'LOGIN_RATE_LIMIT_PER_MINUTE',
       env.LOGIN_RATE_LIMIT_PER_MINUTE,

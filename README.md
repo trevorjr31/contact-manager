@@ -3,9 +3,13 @@
 A small, production-minded contacts manager built as a take-home assessment. It has a React UI, a
 Fastify REST API and MongoDB storage, all written in TypeScript.
 
-> **Status:** steps 1–7 of 8 (scaffold, data layer, REST API with optimistic concurrency,
-> auth, OpenAPI and operability, web UI, test suite) are done. See [Progress](#progress) for what
-> is built so far and what comes next.
+> **Status:** all 8 planned steps are done. See [Progress](#progress), and
+> [What I'd do next](#what-id-do-next) for what was left out on purpose.
+
+**Quick start (whole app in Docker):**
+`JWT_SECRET=$(openssl rand -base64 48) docker compose --profile app up --build`, then open
+http://localhost:8080. To get demo data and a login, run `npm install && npm run db:seed` first
+(see [Run locally](#run-locally)).
 
 ## Tech stack
 
@@ -70,7 +74,9 @@ Fastify REST API and MongoDB storage, all written in TypeScript.
 │   └── test/               # Vitest + Testing Library + MSW fake API
 ├── e2e/                    # Playwright end-to-end + axe accessibility specs
 ├── playwright.config.ts    # e2e stack: API :3100 + built UI :5174 + contacts_e2e database
-├── docker-compose.yml      # local MongoDB 7
+├── Dockerfile              # multi-stage production image (API serves the built UI)
+├── .github/workflows/ci.yml # checks, tests, e2e, Docker smoke test
+├── docker-compose.yml      # local MongoDB, plus the full app under the `app` profile
 └── tsconfig.base.json      # shared strict compiler settings
 ```
 
@@ -119,20 +125,22 @@ Open http://localhost:5173 and sign in with the demo login from `api/.env.exampl
 
 The API reads only environment variables, and an invalid value stops it at startup.
 
-| Variable                                 | Default                              | Notes                                                               |
-| ---------------------------------------- | ------------------------------------ | ------------------------------------------------------------------- |
-| `NODE_ENV`                               | `development`                        | `development` \| `test` \| `production`                             |
-| `HOST`                                   | `0.0.0.0`                            |                                                                     |
-| `PORT`                                   | `3000`                               |                                                                     |
-| `LOG_LEVEL`                              | `info`                               | pino levels, or `silent`                                            |
-| `MONGO_URL`                              | `mongodb://localhost:27017/contacts` | The database name comes from the URL path                           |
-| `MONGO_TEST_URL`                         | `mongodb://localhost:27017`          | Tests only. Each test file creates and drops its own database       |
-| `JWT_SECRET`                             | dev-only constant                    | **Required in production**, ≥ 32 chars (`openssl rand -base64 48`)  |
-| `SESSION_TTL_SECONDS`                    | `3600`                               | Session (JWT + cookie) lifetime, 60s–7d                             |
-| `COOKIE_SECURE`                          | `true` in production, else `false`   | `Secure` flag on the session cookie                                 |
-| `LOGIN_RATE_LIMIT_PER_MINUTE`            | `10`                                 | Login attempts per client IP per minute                             |
-| `API_DOCS_ENABLED`                       | `false` in production, else `true`   | Serve Swagger UI at `/api/docs` and the spec at `/api/openapi.json` |
-| `SEED_USER_EMAIL` / `SEED_USER_PASSWORD` | see `api/.env.example`               | Demo login created by `npm run db:seed`                             |
+| Variable                                 | Default                               | Notes                                                                                     |
+| ---------------------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `NODE_ENV`                               | `development`                         | `development` \| `test` \| `production`                                                   |
+| `HOST`                                   | `0.0.0.0`                             |                                                                                           |
+| `PORT`                                   | `3000`                                |                                                                                           |
+| `LOG_LEVEL`                              | `info`                                | pino levels, or `silent`                                                                  |
+| `MONGO_URL`                              | `mongodb://localhost:27017/contacts`  | The database name comes from the URL path                                                 |
+| `MONGO_TEST_URL`                         | `mongodb://localhost:27017`           | Tests only. Each test file creates and drops its own database                             |
+| `JWT_SECRET`                             | dev-only constant                     | **Required in production**, ≥ 32 chars (`openssl rand -base64 48`)                        |
+| `SESSION_TTL_SECONDS`                    | `3600`                                | Session (JWT + cookie) lifetime, 60s–7d                                                   |
+| `COOKIE_SECURE`                          | `true` in production, else `false`    | `Secure` flag on the session cookie                                                       |
+| `LOGIN_RATE_LIMIT_PER_MINUTE`            | `10`                                  | Login attempts per client IP per minute                                                   |
+| `API_DOCS_ENABLED`                       | `false` in production, else `true`    | Serve Swagger UI at `/api/docs` and the spec at `/api/openapi.json`                       |
+| `STATIC_DIR`                             | unset (Docker image: `/app/web/dist`) | Serve the built UI from the API, on the same origin                                       |
+| `TRUST_PROXY`                            | `false`                               | Set behind a load balancer (e.g. `1`), so client IPs and the login rate limit are correct |
+| `SEED_USER_EMAIL` / `SEED_USER_PASSWORD` | see `api/.env.example`                | Demo login created by `npm run db:seed`                                                   |
 
 ## API
 
@@ -332,6 +340,14 @@ Every non-2xx response has the same body:
 - `Cache-Control: no-store` on every response, because contacts are personal data.
 - The request body limit is 16 KB.
 - The request timeout is 30s (slow-loris protection).
+- **Security headers (helmet) on every response:**
+  - a strict Content-Security-Policy: same-origin only, no inline scripts, `frame-ancestors
+'none'`, `object-src 'none'`
+  - `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`
+  - HSTS in production
+
+  The production build was checked in a real browser with no CSP violations. The Swagger UI
+  keeps its own CSP.
 
 ## Operability
 
@@ -692,6 +708,77 @@ fixed seed on every run, and its own test login. It never touches the dev server
   been run.
 - **Coverage reporting** (`@vitest/coverage-v8`). This would come with CI in step 8.
 
+## Deployment
+
+### Production image
+
+The [`Dockerfile`](Dockerfile) builds one image that runs the API **and serves the built UI**.
+
+- **Multi-stage build.** Dependencies are installed and code is compiled in throwaway stages.
+  The runtime stage gets only the compiled JS, production `node_modules` (about 54 MB), and
+  `web/dist`. npm and yarn are removed.
+- **Non-root:** the app runs as the `node` user.
+- **Healthcheck:** a `HEALTHCHECK` on `/api/health`.
+- **Graceful shutdown:** Node handles SIGTERM itself (see [Process lifecycle](#process-lifecycle)).
+- **Caching:** `index.html` is `no-cache`, and hashed `/assets/*` are
+  `max-age=31536000, immutable`.
+- **Client-side routes** (`/contacts/123/edit`) get the app shell. Unknown `/api/*` paths still
+  get the JSON 404.
+- **Migrations use the same image,** run as a separate release step:
+  `node api/dist/migrate.js`.
+
+```bash
+# Whole stack locally (MongoDB, then migrate, then app), on http://localhost:8080
+JWT_SECRET=$(openssl rand -base64 48) docker compose --profile app up --build
+```
+
+`npm run db:up` still starts only MongoDB; the `app` and `migrate` services sit behind the
+`app` profile.
+
+_A bug the smoke test caught:_ the API needs `ajv@8`, but the root hoists ESLint's `ajv@6`, so
+npm puts `ajv@8` in `api/node_modules`. The first image copied only the root `node_modules`, and
+crashed on startup. The image now copies the workspace-level folders as well, and CI's Docker
+job would catch a regression.
+
+### CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))
+
+| Job      | What it runs                                                                                                                                                                                                                   |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `checks` | lint, Prettier, typecheck, OpenAPI drift check (`npm run openapi -- --check`)                                                                                                                                                  |
+| `test`   | API + web tests, with a MongoDB 7 service container                                                                                                                                                                            |
+| `e2e`    | Playwright and axe against the real stack. The report is uploaded on failure                                                                                                                                                   |
+| `docker` | builds the image (with BuildKit layer cache), runs the migration job and then the app as a deploy would, and checks readiness, the UI shell, an SPA deep link, 401 on the API, the CSP header, and that the container stays up |
+
+Jobs run in parallel, and a newer push cancels an older run on the same branch. The workflow
+hasn't run on GitHub yet, because this repository has no remote. Each step was run locally,
+including the Docker smoke-test commands against the local image.
+
+### Running in the cloud (reference design)
+
+This is a plan for AWS, not code; infrastructure as code is the first item under
+[What I'd do next](#what-id-do-next).
+
+```
+ Route 53 ─▶ ALB (TLS via ACM, WAF rate rules) ─▶ ECS Fargate service (2+ tasks, this image)
+                                                      │  JSON logs → CloudWatch
+                                                      ▼
+                                         MongoDB Atlas (replica set, private endpoint, PITR backups)
+```
+
+| Concern           | Choice                                                                                                                                                                                                                                                                                                   |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Compute           | **ECS Fargate.** Runs the container as-is, with no servers to patch. Cloud Run + Atlas is an equally good, simpler choice on GCP.                                                                                                                                                                        |
+| Database          | **MongoDB Atlas.** A managed replica set, point-in-time backups, and VPC private endpoints, so the database has no public exposure.                                                                                                                                                                      |
+| Secrets           | `JWT_SECRET` and the Atlas URL in **Secrets Manager**, injected as task environment variables. Nothing secret lives in the image or the repo.                                                                                                                                                            |
+| TLS               | Terminates at the ALB (ACM certificate). The app then runs with `COOKIE_SECURE=true` (the production default), HSTS on, and **`TRUST_PROXY=1`**, so client IPs, and with them the login rate limit, are real.                                                                                            |
+| Health checks     | ALB target group → `/api/health/ready`, which pulls a task out of rotation if it can't reach MongoDB. ECS container health check → `/api/health`, which restarts a stuck process.                                                                                                                        |
+| Release           | GitHub Actions authenticates through **OIDC** (no stored AWS keys) and pushes the image to ECR. A one-off ECS task runs `node api/dist/migrate.js`; if it fails, the deploy stops. Then a rolling ECS deploy with the circuit breaker, which rolls back automatically if new tasks never become healthy. |
+| Shutdown          | ALB deregistration delay of about 30s and an ECS stop timeout of at least 15s. Together with the app's 10s drain (new requests get 503), deploys drop no requests.                                                                                                                                       |
+| Scaling           | Target-tracking on CPU and request count. The app is stateless (JWT sessions, no local files), so it scales out freely, with one exception below.                                                                                                                                                        |
+| Rate limiting     | The login limit is in memory per task. With more than one task, either back it with Redis (ElastiCache) or rely on a WAF rate-based rule at the edge. I'd use the WAF rule, and keep the in-app limit as a second layer.                                                                                 |
+| Observability     | JSON logs → CloudWatch Logs Insights, queried by `correlationId`, `route` and `statusCode`. Alarms on 5xx rate, p95 latency and readiness failures. OpenTelemetry → X-Ray or another tracing backend as the next step.                                                                                   |
+| Cost (indicative) | 2 small Fargate tasks + ALB + Atlas M10: roughly $100–150 a month. An Atlas M0 or shared tier is enough for a demo.                                                                                                                                                                                      |
+
 ## Design decisions and trade-offs
 
 - **Monorepo with a `shared` package.** The UI and API share contract types and, from step 3, the
@@ -704,8 +791,10 @@ fixed seed on every run, and its own test login. It never touches the dev server
   connection.
 - **Configuration comes only from the environment and is checked at startup.** A bad config stops
   the process right away instead of causing a confusing error at runtime.
-- **The Vite dev proxy puts the UI and API on one origin**, so no CORS setup is needed during
-  development. How production serves them is decided in step 8.
+- **The UI and API share one origin everywhere.** In dev, Vite proxies `/api`. In production,
+  the API serves the built UI. There's no CORS anywhere, and the SameSite=Strict cookie and the
+  CSRF reasoning hold in both. The trade-off: UI and API deploy together. A CDN could serve the
+  hashed assets later without changing that.
 - **Strict compiler settings** (`noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`) catch
   more bugs, at the cost of some extra annotation.
 - **The official driver, not Mongoose.** Queries, indexes and atomic writes stay explicit and
@@ -785,16 +874,40 @@ fixed seed on every run, and its own test login. It never touches the dev server
 - [x] **7. Test suite:** 49 web tests (whole-app integration through an MSW fake API) and 12
       Playwright e2e tests (full journey, two-user conflict, axe in both themes), on top of the
       122 API integration tests
-- [ ] 8. Delivery: Dockerfiles, CI, cloud deployment notes
+- [x] **8. Delivery:** a multi-stage, non-root production image (API serves the UI; strict CSP and
+      security headers), Compose profile with a migrate-then-run order, a GitHub Actions
+      pipeline (checks, tests, e2e, Docker smoke test), and a cloud reference design
 
-## Known gaps / next steps
+## What I'd do next
 
-- Sessions can't be revoked server-side before they expire (see trade-offs).
-- No metrics or tracing yet (see [Operability](#not-included-yet)).
-- No security headers (`@fastify/helmet`) yet. They're worth adding with the production setup
-  (step 8), where the SPA and API are served together.
-- Only login is rate limited. A general per-user limit on the API would come with deployment
-  (step 8).
-- `npm test` needs MongoDB running. CI will start it as a service container (step 8).
+These were left out on purpose, to stay within the time box. They're listed in roughly the
+order I'd tackle them.
+
+1. **Infrastructure as code** (Terraform or CDK) for the AWS design above, and a CD job that
+   pushes to ECR, runs the migration task, and rolls the ECS service.
+2. **Metrics and tracing with OpenTelemetry** (HTTP and MongoDB auto-instrumentation), with
+   dashboards and alerts on 5xx rate, latency and readiness.
+3. **Session revocation:** a per-user `tokenVersion` checked on each request, or short access
+   tokens plus refresh tokens. Today a copied token stays valid until it expires (1 hour).
+4. **A shared rate-limit store** (Redis) or WAF rules, plus a general per-user API limit, not
+   just on login.
+5. **Roles and permissions**, if the product needs them (e.g. read-only users). The UI already
+   handles 401; adding 403 would follow the same pattern.
+6. **Wider testing:** Firefox and WebKit in Playwright, coverage reporting in CI, and a load test
+   to confirm the indexed queries hold up at around 1M contacts.
+7. **Keyset (cursor) pagination,** if contact lists grow large. The indexes already support it.
+8. **Smaller fixes:**
+   - code-split the UI by route
+   - remove the one harmless 404 refetch after a delete
+   - add `PATCH` for clients that want partial updates
+
+## Known gaps
+
+- Sessions can't be revoked server-side before they expire.
+- No metrics or tracing (see above).
+- The login rate limit is per instance, in memory.
+- The CI workflow is written and its steps were run locally, but it hasn't run on GitHub (there's
+  no remote).
+- `npm test` needs MongoDB running (`npm run db:up`). CI provides it as a service container.
 - After a successful delete, the detail query refetches once (a harmless 404) before the page
   navigates away.
