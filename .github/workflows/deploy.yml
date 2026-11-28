@@ -49,10 +49,13 @@ jobs:
       MONGO_DB_NAME: ${{ vars.MONGO_DB_NAME || 'contacts' }}
       MIN_INSTANCES: ${{ vars.CLOUD_RUN_MIN_INSTANCES || '0' }}
       MAX_INSTANCES: ${{ vars.CLOUD_RUN_MAX_INSTANCES || '10' }}
-      # Optional: route egress through a VPC (e.g. Cloud NAT with a static IP that the Mongo
-      # provider allowlists, or a private endpoint). Leave unset for public egress.
+      # Optional Direct VPC egress, e.g. to reach a self-hosted MongoDB VM on its private IP.
+      # private-ranges-only (default) sends only 10.x/172.16.x/192.168.x traffic into the VPC,
+      # which needs no Cloud NAT. Use all-traffic only with Cloud NAT and a static IP that an
+      # external Mongo provider allowlists.
       VPC_NETWORK: ${{ vars.CLOUD_RUN_VPC_NETWORK }}
       VPC_SUBNET: ${{ vars.CLOUD_RUN_VPC_SUBNET }}
+      VPC_EGRESS: ${{ vars.CLOUD_RUN_VPC_EGRESS || 'private-ranges-only' }}
       SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       - name: Check configuration
@@ -90,7 +93,7 @@ jobs:
         run: |
           vpc=()
           if [ -n "$VPC_NETWORK" ]; then
-            vpc=(--network "$VPC_NETWORK" --subnet "$VPC_SUBNET" --vpc-egress all-traffic)
+            vpc=(--network "$VPC_NETWORK" --subnet "$VPC_SUBNET" --vpc-egress "$VPC_EGRESS")
           fi
           gcloud run jobs deploy "$MIGRATE_JOB" \
             --project "$PROJECT_ID" --region "$REGION" \
@@ -107,7 +110,7 @@ jobs:
         run: |
           vpc=()
           if [ -n "$VPC_NETWORK" ]; then
-            vpc=(--network "$VPC_NETWORK" --subnet "$VPC_SUBNET" --vpc-egress all-traffic)
+            vpc=(--network "$VPC_NETWORK" --subnet "$VPC_SUBNET" --vpc-egress "$VPC_EGRESS")
           fi
           gcloud run deploy "$SERVICE" \
             --project "$PROJECT_ID" --region "$REGION" \

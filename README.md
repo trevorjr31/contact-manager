@@ -74,6 +74,9 @@ the API and the client in containers, with live reload. See
 │   └── test/               # Vitest + Testing Library + MSW fake API
 ├── e2e/                    # Playwright end-to-end + axe accessibility specs
 ├── load/                   # k6 load tests (main mix, contention, login) + slow-query report
+├── deploy/
+│   ├── mongo/              # production MongoDB for its own VM: compose, config, app-user init, backups
+│   └── artifact-registry-cleanup.json # keeps the 10 newest images, deletes the rest after 14 days
 ├── playwright.config.ts    # e2e stack: API :3100 + built UI :5174 + contacts_e2e database
 ├── Dockerfile              # multi-stage production image (API serves the built UI)
 ├── .github/workflows/ci.yml # checks, tests, e2e, Docker smoke test
@@ -936,6 +939,12 @@ gcloud services enable run.googleapis.com artifactregistry.googleapis.com \
 
 # Image registry
 gcloud artifacts repositories create contacts --repository-format=docker --location=REGION
+# Delete old images automatically (policy: deploy/artifact-registry-cleanup.json).
+# --dry-run first: Artifact Registry logs what it WOULD delete, without deleting anything.
+gcloud artifacts repositories set-cleanup-policies contacts --location=REGION \
+  --policy=deploy/artifact-registry-cleanup.json --dry-run
+gcloud artifacts repositories set-cleanup-policies contacts --location=REGION \
+  --policy=deploy/artifact-registry-cleanup.json --no-dry-run
 
 # Secrets. Paste the production Mongo URL; generate a fresh JWT secret.
 printf '%s' 'mongodb+srv://USER:PASS@HOST/?retryWrites=true' | \
@@ -972,18 +981,40 @@ gcloud iam service-accounts add-iam-policy-binding contacts-deploy@PROJECT.iam.g
   --member="principalSet://iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/github/attribute.repository/OWNER/REPO"
 ```
 
+**Image cleanup.** Every deploy pushes a new image, and Artifact Registry keeps them all
+unless told otherwise. The free storage allowance is about 0.5 GB. The policy in
+[`deploy/artifact-registry-cleanup.json`](deploy/artifact-registry-cleanup.json):
+
+| Rule                        | Effect                                                                                   |
+| --------------------------- | ---------------------------------------------------------------------------------------- |
+| `keep-10-most-recent`       | **Always keeps the 10 newest images**, whatever their age. Keep rules beat delete rules. |
+| `delete-untagged`           | Deletes untagged images (left behind by re-pushed tags) after 1 day                      |
+| `delete-older-than-14-days` | Deletes anything else older than 14 days                                                 |
+
+- **Rollback:** the 10 newest images include the one currently serving, plus 9 earlier
+  revisions to roll back to in Cloud Run. A revision whose image has been deleted can't start
+  again, so roll back only within those 10.
+- **Storage in practice:** layers are shared between images, because the Node base image and
+  dependencies rarely change. Ten images take far less than 10× one image's size.
+- **When it runs:** Artifact Registry applies the policy about once a day, so deletions aren't
+  immediate.
+- **Changing it:** edit the JSON and re-run the `set-cleanup-policies` command. It's applied
+  once by an admin rather than by the deploy workflow, so the deploy identity keeps only the
+  `artifactregistry.writer` role.
+
 Then set these **GitHub repository variables**. None of them are secret.
 
-| Variable                                                                                                             | Value                                                                                    |
-| -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `GCP_PROJECT_ID`, `GCP_REGION`                                                                                       | your project and region                                                                  |
-| `GCP_WIF_PROVIDER`                                                                                                   | `projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/github/providers/github` |
-| `GCP_DEPLOY_SA`                                                                                                      | `contacts-deploy@PROJECT.iam.gserviceaccount.com`                                        |
-| `GCP_RUNTIME_SA`                                                                                                     | `contacts-run@PROJECT.iam.gserviceaccount.com`                                           |
-| `MONGO_DB_NAME`                                                                                                      | the production database name (default `contacts`)                                        |
-| optional: `CLOUD_RUN_SERVICE`, `CLOUD_RUN_MIGRATE_JOB`, `GCP_ARTIFACT_REPO`, `MONGO_URL_SECRET`, `JWT_SECRET_SECRET` | override the default names used above                                                    |
-| optional: `CLOUD_RUN_MIN_INSTANCES` / `CLOUD_RUN_MAX_INSTANCES`                                                      | default 0 / 10. Set the minimum to 1 to avoid cold starts                                |
-| optional: `CLOUD_RUN_VPC_NETWORK` + `CLOUD_RUN_VPC_SUBNET`                                                           | route egress through a VPC (see "Reaching MongoDB")                                      |
+| Variable                                                                                                             | Value                                                                                                                  |
+| -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `GCP_PROJECT_ID`, `GCP_REGION`                                                                                       | your project and region                                                                                                |
+| `GCP_WIF_PROVIDER`                                                                                                   | `projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/github/providers/github`                               |
+| `GCP_DEPLOY_SA`                                                                                                      | `contacts-deploy@PROJECT.iam.gserviceaccount.com`                                                                      |
+| `GCP_RUNTIME_SA`                                                                                                     | `contacts-run@PROJECT.iam.gserviceaccount.com`                                                                         |
+| `MONGO_DB_NAME`                                                                                                      | the production database name (default `contacts`)                                                                      |
+| optional: `CLOUD_RUN_SERVICE`, `CLOUD_RUN_MIGRATE_JOB`, `GCP_ARTIFACT_REPO`, `MONGO_URL_SECRET`, `JWT_SECRET_SECRET` | override the default names used above                                                                                  |
+| optional: `CLOUD_RUN_MIN_INSTANCES` / `CLOUD_RUN_MAX_INSTANCES`                                                      | default 0 / 10. Set the minimum to 1 to avoid cold starts                                                              |
+| optional: `CLOUD_RUN_VPC_NETWORK` + `CLOUD_RUN_VPC_SUBNET`                                                           | Direct VPC egress, e.g. to reach the MongoDB VM on its private IP (see [Self-hosted MongoDB](#self-hosted-mongodb-vm)) |
+| optional: `CLOUD_RUN_VPC_EGRESS`                                                                                     | `private-ranges-only` (default; no Cloud NAT needed) or `all-traffic` (needs Cloud NAT)                                |
 
 #### How the app fits Cloud Run
 
@@ -1009,8 +1040,137 @@ Then set these **GitHub repository variables**. None of them are secret.
   reserved IP. Then allowlist only that IP.
 - **Private networking** (VPC peering or Private Service Connect): the same VPC variables, with
   no public exposure at all.
-- The Mongo user should have `readWrite` on the contacts database only. Migrations create the
-  collections and indexes, so they need nothing broader.
+- **Self-hosted on a VM in the same region:** private IP plus `private-ranges-only` egress.
+  Free, and never exposed to the internet. See below.
+- **The app's Mongo user** needs `readWrite` plus `dbAdmin` on the contacts database only.
+  `dbAdmin` is there because migrations create indexes and update collection validators
+  (`collMod`), which `readWrite` alone doesn't allow. It has no access to other databases, and
+  no user or server administration. This was checked by re-running both migrations against
+  existing collections as that user.
+
+#### Self-hosted MongoDB (VM)
+
+This is the cheapest setup: MongoDB in Docker on a **free-tier e2-micro** (1 GB RAM, 30 GB disk),
+in the same region as Cloud Run (`us-central1`, `us-west1` or `us-east1` for the free tier).
+[`deploy/mongo/`](deploy/mongo/) holds everything that runs on the VM:
+
+| File                  | Purpose                                                                                                                                     |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `docker-compose.yml`  | `mongo:7.0` with auth on, a restart policy and healthcheck, a 640 MB memory cap and rotated logs. **Published on the VM's private IP only** |
+| `mongod.conf`         | WiredTiger cache **256 MB** (about 400–500k contacts fully in memory), authorization on, slow-op logging at 100 ms                          |
+| `init/01-app-user.sh` | First start only: creates `contacts_app` with `readWrite` + `dbAdmin` on `contacts`, nothing else                                           |
+| `backup.sh`           | `mongodump` (gzip archive) → Cloud Storage, keeping the newest N local copies. Meant for nightly cron                                       |
+| `.env.example`        | Root and app passwords, the private IP, and the backup bucket. The real `.env` lives only on the VM                                         |
+
+**1. Create the VM** (Debian 12, standard disk, tagged `mongo`, with a service account that can
+write backups):
+
+```bash
+gcloud iam service-accounts create mongo-vm
+gcloud compute instances create mongo --zone=us-central1-a --machine-type=e2-micro \
+  --image-family=debian-12 --image-project=debian-cloud \
+  --boot-disk-size=30GB --boot-disk-type=pd-standard --tags=mongo \
+  --service-account=mongo-vm@PROJECT.iam.gserviceaccount.com --scopes=cloud-platform
+gcloud compute instances describe mongo --zone=us-central1-a \
+  --format='value(networkInterfaces[0].networkIP)'   # the private IP, e.g. 10.128.0.5
+```
+
+The VM keeps an external IP so it can install packages and pull images. Google may bill a small
+amount for external IPv4 addresses. Removing it would need Cloud NAT, which costs more.
+
+**2. Firewall.** The `default` network already allows all traffic _within_ the VPC
+(`default-allow-internal`), so Cloud Run's Direct VPC egress can reach port 27017. **Make sure no
+rule opens 27017 to `0.0.0.0/0`.** For a custom VPC, add only:
+
+```bash
+gcloud compute firewall-rules create allow-mongo-from-run --network=default \
+  --allow=tcp:27017 --source-ranges=10.128.0.0/20 --target-tags=mongo
+```
+
+**3. On the VM** (`gcloud compute ssh mongo --zone=us-central1-a`):
+
+- Install Docker Engine and the Compose plugin from
+  [Docker's Debian instructions](https://docs.docker.com/engine/install/debian/).
+- Add a 1 GB swap file, so a memory spike slows MongoDB down instead of the OS killing it:
+  `sudo fallocate -l 1G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile`
+  (add it to `/etc/fstab` to keep it after reboots).
+- Copy the bundle (`gcloud compute scp --recurse deploy/mongo mongo:~ --zone=us-central1-a`),
+  then:
+
+```bash
+sudo mv ~/mongo /opt/mongo && cd /opt/mongo
+cp .env.example .env && chmod 600 .env
+# Edit .env: generate both passwords with `openssl rand -base64 32 | tr -d '/+='` (URL-safe),
+# set MONGO_BIND_IP to the private IP, and BACKUP_BUCKET to your bucket.
+sudo docker compose up -d
+sudo docker compose logs mongo | grep "created app user"
+```
+
+**4. Point the app at it.** Store the connection string in Secret Manager. The app adds
+`MONGO_DB_NAME` and never logs the URL:
+
+```bash
+printf '%s' 'mongodb://contacts_app:APP_PASSWORD@10.128.0.5:27017/contacts?authSource=contacts' | \
+  gcloud secrets versions add contacts-mongo-url --data-file=-
+```
+
+Then set these repository variables:
+
+- `CLOUD_RUN_VPC_NETWORK=default` and `CLOUD_RUN_VPC_SUBNET=default`. Egress stays at the
+  default `private-ranges-only`.
+- `MONGO_DB_NAME=contacts`.
+- `CLOUD_RUN_MAX_INSTANCES=1`. An e2-micro can't feed more instances, and one instance keeps
+  the in-memory login limit exact.
+
+Deploy: the migrate job and the startup probe confirm the connection before any traffic moves.
+
+**5. Backups.**
+
+```bash
+gcloud storage buckets create gs://PROJECT-mongo-backups --location=us-central1
+gcloud storage buckets add-iam-policy-binding gs://PROJECT-mongo-backups \
+  --member=serviceAccount:mongo-vm@PROJECT.iam.gserviceaccount.com --role=roles/storage.objectCreator
+# Delete backups after 30 days:
+echo '{"rule":[{"action":{"type":"Delete"},"condition":{"age":30}}]}' > lifecycle.json
+gcloud storage buckets update gs://PROJECT-mongo-backups --lifecycle-file=lifecycle.json
+# On the VM, nightly at 03:15 UTC:
+echo '15 3 * * * root /opt/mongo/backup.sh >> /var/log/mongo-backup.log 2>&1' | sudo tee /etc/cron.d/mongo-backup
+```
+
+**Restore** (test this once, so you know it works):
+
+```bash
+cd /opt/mongo && set -a && . ./.env && set +a
+sudo gcloud storage cp gs://PROJECT-mongo-backups/mongo/contacts-STAMP.archive.gz backups/
+sudo docker compose exec -T mongo mongorestore -u "$MONGO_ROOT_USERNAME" -p "$MONGO_ROOT_PASSWORD" --authenticationDatabase admin \
+  --archive=/backups/contacts-STAMP.archive.gz --gzip --drop --nsInclude='contacts.*'
+```
+
+**Upkeep:**
+
+- Install `unattended-upgrades` for OS security patches.
+- For MongoDB patch releases, take a backup, then `docker compose pull && docker compose up -d`.
+- Watch disk use (`df -h`) and the backup log.
+- If MongoDB goes down, Cloud Run's readiness probe takes the app out of rotation, and the
+  migrate job fails loudly on the next deploy.
+
+**Limits:**
+
+- **One node, so no failover:** the VM is a single point of failure.
+- **Capacity:** sustained throughput is a few requests per second on the e2-micro's shared CPU.
+- **Moving off it** is a `mongodump`/`mongorestore` plus a new secret version: to an e2-small
+  (2 GB, about $12 a month), a 3-node replica set, or Atlas. The app only knows `MONGO_URL` and
+  `MONGO_DB_NAME`.
+
+**Checked locally**, by running the bundle in Docker with throwaway passwords:
+
+- the app user is created on first start
+- reads without logging in are rejected, and the app user can't touch `admin`
+- migrations (including the `collMod` path) and a 500-contact seed run as the app user
+- `backup.sh` produces an archive
+- the production image connects as the app user, reports ready, and never logs the password
+
+The GCP steps above (VM, firewall, Direct VPC egress) haven't been run here.
 
 #### Not verified
 

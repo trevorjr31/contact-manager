@@ -1,0 +1,43 @@
+# Production MongoDB for a small VM (e.g. a free-tier GCE e2-micro: 1 GB RAM).
+# Runs on its own machine. The app (Cloud Run) connects over the VPC's private network.
+#
+#   cp .env.example .env    # then set real passwords and the VM's private IP
+#   docker compose up -d
+#
+# See README "Self-hosted MongoDB (VM)" for creating the VM, the firewall rule, backups and restores.
+services:
+  mongo:
+    image: mongo:7.0
+    restart: unless-stopped
+    command: ['mongod', '--config', '/etc/mongod.conf']
+    environment:
+      # Creates the root (admin) user on first start only, which also turns authentication on.
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:-root}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD in .env}
+      # Used by init/01-app-user.sh to create the app's own least-privilege user (first start only).
+      APP_DB: ${APP_DB:-contacts}
+      APP_USER: ${APP_USER:-contacts_app}
+      APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD in .env}
+    ports:
+      # Published on the VM's PRIVATE address only, never 0.0.0.0. The VPC firewall then decides
+      # who can reach it (Cloud Run's subnet only).
+      - '${MONGO_BIND_IP:?Set MONGO_BIND_IP to the VM private IP in .env}:${MONGO_HOST_PORT:-27017}:27017'
+    volumes:
+      - mongo-data:/data/db
+      - ./mongod.conf:/etc/mongod.conf:ro
+      - ./init:/docker-entrypoint-initdb.d:ro
+      - ./backups:/backups
+    healthcheck:
+      test: ['CMD', 'mongosh', '--quiet', '--eval', 'db.adminCommand("ping").ok']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    # The VM has 1 GB. MongoDB's own cache is capped in mongod.conf; this hard limit stops it
+    # from taking the OS down with it.
+    mem_limit: 640m
+    logging:
+      driver: json-file
+      options: { max-size: '10m', max-file: '3' }
+
+volumes:
+  mongo-data:
