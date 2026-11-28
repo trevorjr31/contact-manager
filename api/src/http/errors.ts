@@ -101,7 +101,9 @@ export function errorHandler(err: FastifyError, req: FastifyRequest, reply: Fast
   if (m.status >= 500) {
     req.log.error({ err }, 'unhandled error');
   } else {
-    req.log.info({ code: m.code, status: m.status }, m.message);
+    // Expected client errors already get an access-log line with the status. The error code
+    // is only interesting when debugging.
+    req.log.debug({ code: m.code, status: m.status }, m.message);
   }
   const body: ApiErrorBody = {
     code: m.code,

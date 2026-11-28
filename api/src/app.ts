@@ -1,4 +1,4 @@
-import Fastify, { LogController, type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance } from 'fastify';
 import type { TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
 import { API_PREFIX, CORRELATION_HEADER } from '@contacts/shared';
 import type { Config } from './config.js';
@@ -11,6 +11,9 @@ import { contactsRoutes } from './contacts/contacts.routes.js';
 import rateLimit from '@fastify/rate-limit';
 import { authPlugin } from './auth/auth.plugin.js';
 import { authRoutes } from './auth/auth.routes.js';
+import { healthRoutes } from './health/health.routes.js';
+import { openapiPlugin } from './http/openapi.js';
+import { AccessLogController, LOG_REDACT_PATHS } from './http/logging.js';
 
 export interface AppDeps {
   /** An existing Mongo connection. If omitted, the app connects with `config.mongoUrl`. */
@@ -28,14 +31,17 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
   const app = Fastify({
     logger: {
       level: config.logLevel,
+      redact: { paths: LOG_REDACT_PATHS, censor: '[redacted]' },
       ...(config.nodeEnv === 'development' && {
         transport: { target: 'pino-pretty', options: { translateTime: 'SYS:HH:MM:ss' } },
       }),
     },
     genReqId,
     requestIdHeader: false, // genReqId reads and validates the header itself
-    logController: new LogController({ requestIdLogLabel: 'correlationId' }),
+    logController: new AccessLogController(),
     bodyLimit: BODY_LIMIT_BYTES,
+    // Drop requests that take longer than this to arrive in full (slow-loris protection).
+    requestTimeout: 30_000,
   }).withTypeProvider<TypeBoxTypeProvider>();
 
   app.setValidatorCompiler(validatorCompiler);
@@ -53,12 +59,12 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
 
   await app.register(dbPlugin, deps.mongo ? { mongo: deps.mongo } : { url: config.mongoUrl });
 
-  // Liveness probe. A readiness check that also pings MongoDB comes in step 5.
-  app.get(`${API_PREFIX}/health`, async () => ({ status: 'ok' }));
-
+  // Registered before any route, so it sees every route's schema.
+  await app.register(openapiPlugin, { config });
   // Off globally; individual routes opt in (currently only login).
   await app.register(rateLimit, { global: false });
   await app.register(authPlugin, { config });
+  await app.register(healthRoutes, { prefix: API_PREFIX });
   await app.register(authRoutes, { prefix: API_PREFIX, config });
   await app.register(contactsRoutes, { prefix: API_PREFIX });
 

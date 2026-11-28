@@ -3,8 +3,8 @@
 A small, production-minded contacts manager built as a take-home assessment. It has a React UI, a
 Fastify REST API and MongoDB storage, all written in TypeScript.
 
-> **Status:** steps 1–4 of 8 (scaffold, data layer, REST API with optimistic concurrency) are
-> done. See [Progress](#progress) for what
+> **Status:** steps 1–5 of 8 (scaffold, data layer, REST API with optimistic concurrency,
+> auth, OpenAPI and operability) are done. See [Progress](#progress) for what
 > is built so far and what comes next.
 
 ## Tech stack
@@ -38,7 +38,11 @@ Fastify REST API and MongoDB storage, all written in TypeScript.
 │   │   │   ├── errors.ts      # error envelope + domain error → HTTP status mapping
 │   │   │   ├── http-error.ts  # HttpError, thrown by handlers
 │   │   │   ├── etag.ts        # version ⇄ ETag, If-Match parsing
-│   │   │   └── correlation.ts # x-correlation-id generation/propagation
+│   │   │   ├── correlation.ts # x-correlation-id generation/propagation
+│   │   │   ├── logging.ts     # access-log controller + redaction list
+│   │   │   ├── openapi.ts     # OpenAPI generation + Swagger UI
+│   │   │   └── schema-docs.ts # OpenAPI-only annotations (error responses, headers)
+│   │   ├── health/            # liveness + readiness probes
 │   │   ├── db/
 │   │   │   ├── mongo.ts    # connect + ping
 │   │   │   ├── plugin.ts   # puts the connection on app.mongo, closes it on shutdown
@@ -49,7 +53,9 @@ Fastify REST API and MongoDB storage, all written in TypeScript.
 │   │       ├── contacts.routes.ts     # REST handlers (thin: HTTP ⇄ repository)
 │   │       ├── contact.dto.ts         # domain → wire mapping (ISO dates)
 │   │       └── errors.ts              # DuplicateEmail / NotFound / VersionConflict
+│   ├── openapi.json        # generated contract, committed (npm run openapi)
 │   ├── scripts/            # dev-only tooling, not in the production build
+│   │   ├── openapi.ts      # write or --check api/openapi.json
 │   │   ├── seed.ts         # seed CLI (npm run db:seed)
 │   │   └── seed-data.ts    # deterministic fake-contact generator (faker)
 │   └── test/               # Vitest integration tests against real MongoDB
@@ -95,42 +101,51 @@ Open http://localhost:5173. The placeholder page shows whether it can reach the 
 | `npm run db:up / down` | Start or stop the local MongoDB container                                    |
 | `npm run db:migrate`   | Apply pending migrations to `MONGO_URL`                                      |
 | `npm run db:seed`      | Insert fake contacts. See [Seed data](#seed-data)                            |
+| `npm run openapi`      | Regenerate `api/openapi.json` (`-- --check` fails if it's out of date)       |
 
 ### Configuration
 
 The API reads only environment variables, and an invalid value stops it at startup.
 
-| Variable                                 | Default                              | Notes                                                              |
-| ---------------------------------------- | ------------------------------------ | ------------------------------------------------------------------ |
-| `NODE_ENV`                               | `development`                        | `development` \| `test` \| `production`                            |
-| `HOST`                                   | `0.0.0.0`                            |                                                                    |
-| `PORT`                                   | `3000`                               |                                                                    |
-| `LOG_LEVEL`                              | `info`                               | pino levels, or `silent`                                           |
-| `MONGO_URL`                              | `mongodb://localhost:27017/contacts` | The database name comes from the URL path                          |
-| `MONGO_TEST_URL`                         | `mongodb://localhost:27017`          | Tests only. Each test file creates and drops its own database      |
-| `JWT_SECRET`                             | dev-only constant                    | **Required in production**, ≥ 32 chars (`openssl rand -base64 48`) |
-| `SESSION_TTL_SECONDS`                    | `3600`                               | Session (JWT + cookie) lifetime, 60s–7d                            |
-| `COOKIE_SECURE`                          | `true` in production, else `false`   | `Secure` flag on the session cookie                                |
-| `LOGIN_RATE_LIMIT_PER_MINUTE`            | `10`                                 | Login attempts per client IP per minute                            |
-| `SEED_USER_EMAIL` / `SEED_USER_PASSWORD` | see `api/.env.example`               | Demo login created by `npm run db:seed`                            |
+| Variable                                 | Default                              | Notes                                                               |
+| ---------------------------------------- | ------------------------------------ | ------------------------------------------------------------------- |
+| `NODE_ENV`                               | `development`                        | `development` \| `test` \| `production`                             |
+| `HOST`                                   | `0.0.0.0`                            |                                                                     |
+| `PORT`                                   | `3000`                               |                                                                     |
+| `LOG_LEVEL`                              | `info`                               | pino levels, or `silent`                                            |
+| `MONGO_URL`                              | `mongodb://localhost:27017/contacts` | The database name comes from the URL path                           |
+| `MONGO_TEST_URL`                         | `mongodb://localhost:27017`          | Tests only. Each test file creates and drops its own database       |
+| `JWT_SECRET`                             | dev-only constant                    | **Required in production**, ≥ 32 chars (`openssl rand -base64 48`)  |
+| `SESSION_TTL_SECONDS`                    | `3600`                               | Session (JWT + cookie) lifetime, 60s–7d                             |
+| `COOKIE_SECURE`                          | `true` in production, else `false`   | `Secure` flag on the session cookie                                 |
+| `LOGIN_RATE_LIMIT_PER_MINUTE`            | `10`                                 | Login attempts per client IP per minute                             |
+| `API_DOCS_ENABLED`                       | `false` in production, else `true`   | Serve Swagger UI at `/api/docs` and the spec at `/api/openapi.json` |
+| `SEED_USER_EMAIL` / `SEED_USER_PASSWORD` | see `api/.env.example`               | Demo login created by `npm run db:seed`                             |
 
 ## API
 
 Every route is under `/api`. Request and response schemas are defined once, as TypeBox schemas in
 [`shared/src/contacts.ts`](shared/src/contacts.ts). The UI will reuse the same schemas for
-client-side validation. A generated OpenAPI document comes in step 5.
+client-side validation.
 
-| Method | Path                | Auth | Success                             | Errors                            |
-| ------ | ------------------- | ---- | ----------------------------------- | --------------------------------- |
-| POST   | `/api/auth/login`   | –    | `200` session, sets cookie          | 401, 422, 429                     |
-| POST   | `/api/auth/logout`  | –    | `204`, clears cookie                |                                   |
-| GET    | `/api/auth/me`      | ✔    | `200` session                       | 401                               |
-| GET    | `/api/contacts`     | ✔    | `200` page of contacts              | 400, 401                          |
-| POST   | `/api/contacts`     | ✔    | `201` contact, `Location`, `ETag`   | 400, 401, 409, 413, 415, 422      |
-| GET    | `/api/contacts/:id` | ✔    | `200` contact, `ETag`               | 400, 401, 404                     |
-| PUT    | `/api/contacts/:id` | ✔    | `200` contact, new `ETag`           | 400, 401, 404, 409, 412, 422, 428 |
-| DELETE | `/api/contacts/:id` | ✔    | `204`                               | 400, 401, 404, 412                |
-| GET    | `/api/health`       | –    | `200 { "status": "ok" }` (liveness) |                                   |
+**OpenAPI 3.1 contract:** [`api/openapi.json`](api/openapi.json). It's generated from those route
+schemas and committed. Every route has tags, cookie security, documented headers (`If-Match`,
+`ETag`, `Location`, `Set-Cookie`) and a description for each error status. In dev, browse it at
+**http://localhost:3000/api/docs** (Swagger UI). Sign in with `POST /api/auth/login` from the UI;
+the browser keeps the cookie, so "Try it out" then works on the contacts routes.
+
+| Method | Path                | Auth | Success                                 | Errors                            |
+| ------ | ------------------- | ---- | --------------------------------------- | --------------------------------- |
+| POST   | `/api/auth/login`   | –    | `200` session, sets cookie              | 401, 422, 429                     |
+| POST   | `/api/auth/logout`  | –    | `204`, clears cookie                    |                                   |
+| GET    | `/api/auth/me`      | ✔    | `200` session                           | 401                               |
+| GET    | `/api/contacts`     | ✔    | `200` page of contacts                  | 400, 401                          |
+| POST   | `/api/contacts`     | ✔    | `201` contact, `Location`, `ETag`       | 400, 401, 409, 413, 415, 422      |
+| GET    | `/api/contacts/:id` | ✔    | `200` contact, `ETag`                   | 400, 401, 404                     |
+| PUT    | `/api/contacts/:id` | ✔    | `200` contact, new `ETag`               | 400, 401, 404, 409, 412, 422, 428 |
+| DELETE | `/api/contacts/:id` | ✔    | `204`                                   | 400, 401, 404, 412                |
+| GET    | `/api/health`       | –    | `200 { "status": "ok" }` (liveness)     |                                   |
+| GET    | `/api/health/ready` | –    | `200` / `503` readiness (pings MongoDB) |                                   |
 
 ### Authentication
 
@@ -304,6 +319,62 @@ Every non-2xx response has the same body:
 
 - `Cache-Control: no-store` on every response, because contacts are personal data.
 - The request body limit is 16 KB.
+- The request timeout is 30s (slow-loris protection).
+
+## Operability
+
+### Health probes
+
+| Probe     | Path                | Checks                      | When it fails                                                  |
+| --------- | ------------------- | --------------------------- | -------------------------------------------------------------- |
+| Liveness  | `/api/health`       | the process only            | The orchestrator restarts the instance                         |
+| Readiness | `/api/health/ready` | MongoDB `ping` (2s timeout) | `503`: the instance leaves the load balancer until it recovers |
+
+- **Liveness doesn't check the database on purpose.** Otherwise a MongoDB outage would make the
+  orchestrator restart every instance, which wouldn't help.
+- **Readiness turns off by itself during shutdown.** Fastify answers new requests with 503, so
+  traffic drains before the process exits.
+
+### Logging
+
+- **Output:** structured JSON (pino) to stdout, ready for any log shipper. In dev it's
+  pretty-printed.
+- **One access-log line per request:**
+  `{ correlationId, method, route, path, statusCode, responseTime, userId }`
+  - `path` has no query string, because `?q=` holds search terms, which are personal data.
+  - `route` is the matched pattern (`/api/contacts/:id`), for grouping and dashboards.
+- **Levels:**
+  - `error` is used only for 5xx and unexpected errors (with stack). Alerting on `error` means
+    "something is broken".
+  - Expected 4xx (401, 422, 409…) log at `info`. Their error code is at `debug`.
+- **Health probes aren't logged.** Orchestrators call them every few seconds.
+- **Redaction as a safety net:** cookies, `Authorization`, `Set-Cookie`, and any `password`,
+  `passwordHash` or `token` field are replaced with `[redacted]`, wherever they appear.
+- **Request bodies are never logged.**
+
+### Process lifecycle
+
+- **Startup** fails fast on:
+  - invalid config
+  - an unreachable MongoDB (5s)
+  - pending migrations
+- **SIGTERM / SIGINT:**
+  1. Stop accepting connections.
+  2. Let in-flight requests finish.
+  3. Close the MongoDB pool.
+  4. Exit 0.
+
+  If that takes more than 10s, the process force-exits with code 1.
+
+- **`uncaughtException` / `unhandledRejection`:** log `fatal`, drain, and exit 1. The
+  orchestrator starts a clean instance instead of the app carrying on in an unknown state.
+
+### Not included (yet)
+
+- **Metrics and tracing.** The next addition would be OpenTelemetry: HTTP and MongoDB
+  auto-instrumentation, exported through OTLP. That gives request rate, error rate and latency
+  per `route`, plus traces keyed by the correlation id. I left it out to keep the scope down,
+  and because the right exporter depends on the deployment target (step 8).
 
 ## Data layer
 
@@ -440,7 +511,7 @@ are isolated and can run in parallel. A real engine is used on purpose: uniquene
 validator behaviour and query plans are exactly what these tests check, and an in-memory fake
 wouldn't prove them.
 
-Current coverage (114 tests):
+Current coverage (122 tests):
 
 - migrations: idempotent, expected indexes, validator rejects malformed docs
 - repository: input normalization, case-insensitive email uniqueness, concurrent duplicate
@@ -460,6 +531,10 @@ Current coverage (114 tests):
   returns 401 without a session, before body validation
 - seed: deterministic output, every generated row valid, unique emails, planted ties, batched
   insert, duplicate skip on re-run, reset
+- OpenAPI: the committed `api/openapi.json` matches the code (drift check); every path, cookie
+  security, the If-Match parameter, ETag and Location headers, error responses
+- operability: readiness 200 with MongoDB and 503 without it (liveness stays 200); redaction;
+  access-log shape with no query string; log levels by status; health probes not logged
 
 ## Design decisions and trade-offs
 
@@ -493,6 +568,10 @@ Current coverage (114 tests):
   status codes, and the data layer can be tested without HTTP.
 - **Offset pagination**, because the brief specifies `page`/`pageSize`. Deep pages cost
   `O(skip)`. At scale I'd switch to keyset (cursor) pagination on the same indexes.
+- **The OpenAPI spec is committed, not just served.** Contract changes show up as a diff in code
+  review, clients can generate SDKs without running the server, and a test fails if code and
+  spec disagree. Docs are off by default in production, so the API surface isn't advertised;
+  `API_DOCS_ENABLED=true` turns them on.
 - **Stateless JWT sessions, not server-side sessions.** No session store to run, and every API
   instance can verify a request on its own. The cost is that a token can't be revoked before it
   expires: logout clears the browser's cookie, but a copied token keeps working until `exp`
@@ -523,7 +602,9 @@ Current coverage (114 tests):
       Done together with step 3, since the repository already supported versions
 - [x] **Auth:** seeded users, scrypt passwords, JWT in an httpOnly SameSite=Strict cookie,
       login/logout/me, rate-limited login, every contacts route protected
-- [ ] 5. OpenAPI contract and operability (readiness check, structured logging review, metrics)
+- [x] **5. OpenAPI contract and operability:** generated OpenAPI 3.1 (committed, with a drift
+      test), Swagger UI, liveness and readiness probes, structured access logs with redaction,
+      hardened shutdown and crash handling
 - [ ] 6. Web UI
 - [ ] 7. Test suite (UI, e2e; API integration tests are already in place)
 - [ ] 8. Delivery: Dockerfiles, CI, cloud deployment notes
@@ -531,8 +612,9 @@ Current coverage (114 tests):
 ## Known gaps / next steps
 
 - Sessions can't be revoked server-side before they expire (see trade-offs).
-- No OpenAPI document is served yet (step 5). The route schemas already carry everything it
-  needs.
+- No metrics or tracing yet (see [Operability](#not-included-yet)).
+- No security headers (`@fastify/helmet`) yet. They're worth adding with the production setup
+  (step 8), where the SPA and API are served together.
 - Only login is rate limited. A general per-user limit on the API would come with deployment
   (step 8).
 - `npm test` needs MongoDB running. CI will start it as a service container (step 8).

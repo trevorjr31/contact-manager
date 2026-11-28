@@ -1,0 +1,2119 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Contacts API",
+    "version": "1.0.0",
+    "description": "REST API for the Contacts Manager.\n\n- **Auth:** `POST /api/auth/login` sets an httpOnly `session` cookie that the browser sends on every later call.\n- **Errors:** every non-2xx body is `{ code, message, details?, correlationId }`.\n- **Concurrency:** contact responses carry `ETag: \"<version>\"`. `PUT` requires `If-Match` (428 if missing, 412 if stale)."
+  },
+  "components": {
+    "securitySchemes": {
+      "cookieAuth": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "session"
+      }
+    },
+    "schemas": {}
+  },
+  "paths": {
+    "/api/health": {
+      "get": {
+        "summary": "Liveness probe",
+        "tags": [
+          "health"
+        ],
+        "responses": {
+          "200": {
+            "description": "The process is up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "ok"
+                      ]
+                    }
+                  },
+                  "description": "The process is up"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/health/ready": {
+      "get": {
+        "summary": "Readiness probe (checks MongoDB)",
+        "tags": [
+          "health"
+        ],
+        "responses": {
+          "200": {
+            "description": "Ready for traffic",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "checks"
+                  ],
+                  "properties": {
+                    "status": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "ready"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "unavailable"
+                          ]
+                        }
+                      ]
+                    },
+                    "checks": {
+                      "type": "object",
+                      "required": [
+                        "mongo"
+                      ],
+                      "properties": {
+                        "mongo": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "ok"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "fail"
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "description": "Ready for traffic"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A dependency is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "checks"
+                  ],
+                  "properties": {
+                    "status": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "ready"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "unavailable"
+                          ]
+                        }
+                      ]
+                    },
+                    "checks": {
+                      "type": "object",
+                      "required": [
+                        "mongo"
+                      ],
+                      "properties": {
+                        "mongo": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "ok"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "fail"
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "description": "A dependency is unavailable"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "summary": "Sign in; sets the httpOnly session cookie",
+        "tags": [
+          "auth"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "email",
+                  "password"
+                ],
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 254
+                  },
+                  "password": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`session=<JWT>; HttpOnly; SameSite=Strict; Path=/api; Max-Age=…` (+ `Secure` in production)"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "user",
+                    "expiresAt"
+                  ],
+                  "properties": {
+                    "user": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "email",
+                        "name"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "email": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "expiresAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "When the session cookie expires (UTC)"
+                    }
+                  },
+                  "description": "Signed in"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_REQUEST: malformed JSON, query parameter, path id or header",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "INVALID_REQUEST: malformed JSON, query parameter, path id or header"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED (no or expired session) or INVALID_CREDENTIALS (login)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "UNAUTHENTICATED (no or expired session) or INVALID_CREDENTIALS (login)"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "UNSUPPORTED_MEDIA_TYPE: body must be application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "UNSUPPORTED_MEDIA_TYPE: body must be application/json"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_FAILED: `details` lists every invalid field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "VALIDATION_FAILED: `details` lists every invalid field"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "RATE_LIMITED: see the Retry-After header",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "RATE_LIMITED: see the Retry-After header"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR: details are logged under the correlation id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "INTERNAL_ERROR: details are logged under the correlation id"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "summary": "Sign out; clears the session cookie",
+        "tags": [
+          "auth"
+        ],
+        "responses": {
+          "204": {
+            "description": "No content"
+          },
+          "500": {
+            "description": "INTERNAL_ERROR: details are logged under the correlation id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "INTERNAL_ERROR: details are logged under the correlation id"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/me": {
+      "get": {
+        "summary": "Current session (the UI calls this on load)",
+        "tags": [
+          "auth"
+        ],
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The signed-in user",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "user",
+                    "expiresAt"
+                  ],
+                  "properties": {
+                    "user": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "email",
+                        "name"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        "email": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "expiresAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "When the session cookie expires (UTC)"
+                    }
+                  },
+                  "description": "The signed-in user"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED (no or expired session) or INVALID_CREDENTIALS (login)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "UNAUTHENTICATED (no or expired session) or INVALID_CREDENTIALS (login)"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR: details are logged under the correlation id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "INTERNAL_ERROR: details are logged under the correlation id"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/contacts": {
+      "get": {
+        "summary": "List contacts (paginated, searchable, sortable)",
+        "tags": [
+          "contacts"
+        ],
+        "description": "Sorting always ends with a unique key, so pages never overlap or skip rows. Unknown or out-of-range parameters return 400.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "description": "Each word must prefix-match first name, last name or email"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            },
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "description": "1-based"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            },
+            "in": "query",
+            "name": "pageSize",
+            "required": false
+          },
+          {
+            "schema": {
+              "enum": [
+                "lastName",
+                "firstName",
+                "email",
+                "createdAt",
+                "updatedAt"
+              ],
+              "default": "lastName"
+            },
+            "in": "query",
+            "name": "sort",
+            "required": false
+          },
+          {
+            "schema": {
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "default": "asc"
+            },
+            "in": "query",
+            "name": "order",
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of contacts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "page",
+                    "pageSize",
+                    "total",
+                    "totalPages"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "firstName",
+                          "lastName",
+                          "email",
+                          "tags",
+                          "version",
+                          "createdAt",
+                          "updatedAt"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "firstName": {
+                            "type": "string"
+                          },
+                          "lastName": {
+                            "type": "string"
+                          },
+                          "email": {
+                            "type": "string"
+                          },
+                          "phone": {
+                            "type": "string"
+                          },
+                          "tags": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "version": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Concurrency token. Also sent as the ETag header."
+                          },
+                          "createdAt": {
+                            "type": "string",
+                            "format": "date-time",
+                            "description": "UTC, ISO 8601"
+                          },
+                          "updatedAt": {
+                            "type": "string",
+                            "format": "date-time",
+                            "description": "UTC, ISO 8601"
+                          }
+                        }
+                      }
+                    },
+                    "page": {
+                      "type": "integer"
+                    },
+                    "pageSize": {
+                      "type": "integer"
+                    },
+                    "total": {
+                      "type": "integer",
+                      "description": "Matching contacts across all pages"
+                    },
+                    "totalPages": {
+                      "type": "integer"
+                    }
+                  },
+                  "description": "One page of contacts"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_REQUEST: malformed JSON, query parameter, path id or header",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "INVALID_REQUEST: malformed JSON, query parameter, path id or header"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED (no or expired session) or INVALID_CREDENTIALS (login)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "UNAUTHENTICATED (no or expired session) or INVALID_CREDENTIALS (login)"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR: details are logged under the correlation id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "INTERNAL_ERROR: details are logged under the correlation id"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Create a contact",
+        "tags": [
+          "contacts"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "firstName",
+                  "lastName",
+                  "email"
+                ],
+                "properties": {
+                  "firstName": {
+                    "type": "string",
+                    "minLength": 2,
+                    "maxLength": 50,
+                    "pattern": "^\\S(?:.*\\S)?$",
+                    "description": "Given name"
+                  },
+                  "lastName": {
+                    "type": "string",
+                    "minLength": 2,
+                    "maxLength": 50,
+                    "pattern": "^\\S(?:.*\\S)?$",
+                    "description": "Family name"
+                  },
+                  "email": {
+                    "type": "string",
+                    "maxLength": 254,
+                    "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$",
+                    "description": "Unique across contacts, ignoring case and accents"
+                  },
+                  "phone": {
+                    "type": "string",
+                    "pattern": "^\\+[1-9]\\d{1,14}$",
+                    "description": "E.164, e.g. +14155552671. Omit to clear."
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 30,
+                      "pattern": "^\\S(?:.*\\S)?$"
+                    },
+                    "maxItems": 20,
+                    "uniqueItems": true,
+                    "description": "Omit or send [] for no tags"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Created",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Current version, e.g. `\"3\"`. Send it back in If-Match."
+              },
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "URL of the new contact"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "firstName",
+                    "lastName",
+                    "email",
+                    "tags",
+                    "version",
+                    "createdAt",
+                    "updatedAt"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "firstName": {
+                      "type": "string"
+                    },
+                    "lastName": {
+                      "type": "string"
+                    },
+                    "email": {
+                      "type": "string"
+                    },
+                    "phone": {
+                      "type": "string"
+                    },
+                    "tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "version": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Concurrency token. Also sent as the ETag header."
+                    },
+                    "createdAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "UTC, ISO 8601"
+                    },
+                    "updatedAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "UTC, ISO 8601"
+                    }
+                  },
+                  "description": "Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_REQUEST: malformed JSON, query parameter, path id or header",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "INVALID_REQUEST: malformed JSON, query parameter, path id or header"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED (no or expired session) or INVALID_CREDENTIALS (login)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "UNAUTHENTICATED (no or expired session) or INVALID_CREDENTIALS (login)"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "DUPLICATE_EMAIL: another contact already uses this email",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "DUPLICATE_EMAIL: another contact already uses this email"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "PAYLOAD_TOO_LARGE: body over 16 KB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "PAYLOAD_TOO_LARGE: body over 16 KB"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "UNSUPPORTED_MEDIA_TYPE: body must be application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "UNSUPPORTED_MEDIA_TYPE: body must be application/json"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_FAILED: `details` lists every invalid field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "VALIDATION_FAILED: `details` lists every invalid field"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR: details are logged under the correlation id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "INTERNAL_ERROR: details are logged under the correlation id"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/contacts/{id}": {
+      "get": {
+        "summary": "Get a contact",
+        "tags": [
+          "contacts"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The contact",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Current version, e.g. `\"3\"`. Send it back in If-Match."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "firstName",
+                    "lastName",
+                    "email",
+                    "tags",
+                    "version",
+                    "createdAt",
+                    "updatedAt"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "firstName": {
+                      "type": "string"
+                    },
+                    "lastName": {
+                      "type": "string"
+                    },
+                    "email": {
+                      "type": "string"
+                    },
+                    "phone": {
+                      "type": "string"
+                    },
+                    "tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "version": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Concurrency token. Also sent as the ETag header."
+                    },
+                    "createdAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "UTC, ISO 8601"
+                    },
+                    "updatedAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "UTC, ISO 8601"
+                    }
+                  },
+                  "description": "The contact"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_REQUEST: malformed JSON, query parameter, path id or header",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "INVALID_REQUEST: malformed JSON, query parameter, path id or header"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED (no or expired session) or INVALID_CREDENTIALS (login)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "UNAUTHENTICATED (no or expired session) or INVALID_CREDENTIALS (login)"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "NOT_FOUND"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR: details are logged under the correlation id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "INTERNAL_ERROR: details are logged under the correlation id"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Replace a contact (requires If-Match)",
+        "tags": [
+          "contacts"
+        ],
+        "description": "Full replacement of the writable fields. An omitted `phone` or `tags` is cleared.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "firstName",
+                  "lastName",
+                  "email"
+                ],
+                "properties": {
+                  "firstName": {
+                    "type": "string",
+                    "minLength": 2,
+                    "maxLength": 50,
+                    "pattern": "^\\S(?:.*\\S)?$",
+                    "description": "Given name"
+                  },
+                  "lastName": {
+                    "type": "string",
+                    "minLength": 2,
+                    "maxLength": 50,
+                    "pattern": "^\\S(?:.*\\S)?$",
+                    "description": "Family name"
+                  },
+                  "email": {
+                    "type": "string",
+                    "maxLength": 254,
+                    "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$",
+                    "description": "Unique across contacts, ignoring case and accents"
+                  },
+                  "phone": {
+                    "type": "string",
+                    "pattern": "^\\+[1-9]\\d{1,14}$",
+                    "description": "E.164, e.g. +14155552671. Omit to clear."
+                  },
+                  "tags": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 30,
+                      "pattern": "^\\S(?:.*\\S)?$"
+                    },
+                    "maxItems": 20,
+                    "uniqueItems": true,
+                    "description": "Omit or send [] for no tags"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "header",
+            "name": "if-match",
+            "required": false,
+            "description": "Required. The ETag from your last read, e.g. `\"3\"`."
+          }
+        ],
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated; the version has gone up by 1",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Current version, e.g. `\"3\"`. Send it back in If-Match."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "firstName",
+                    "lastName",
+                    "email",
+                    "tags",
+                    "version",
+                    "createdAt",
+                    "updatedAt"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "firstName": {
+                      "type": "string"
+                    },
+                    "lastName": {
+                      "type": "string"
+                    },
+                    "email": {
+                      "type": "string"
+                    },
+                    "phone": {
+                      "type": "string"
+                    },
+                    "tags": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "version": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Concurrency token. Also sent as the ETag header."
+                    },
+                    "createdAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "UTC, ISO 8601"
+                    },
+                    "updatedAt": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "UTC, ISO 8601"
+                    }
+                  },
+                  "description": "Updated; the version has gone up by 1"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "INVALID_REQUEST: malformed JSON, query parameter, path id or header",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "INVALID_REQUEST: malformed JSON, query parameter, path id or header"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED (no or expired session) or INVALID_CREDENTIALS (login)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "UNAUTHENTICATED (no or expired session) or INVALID_CREDENTIALS (login)"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "NOT_FOUND"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "DUPLICATE_EMAIL: another contact already uses this email",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "DUPLICATE_EMAIL: another contact already uses this email"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "VERSION_CONFLICT: If-Match is stale. `details.currentVersion` and the ETag header give the current version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "VERSION_CONFLICT: If-Match is stale. `details.currentVersion` and the ETag header give the current version"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "PAYLOAD_TOO_LARGE: body over 16 KB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "PAYLOAD_TOO_LARGE: body over 16 KB"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "UNSUPPORTED_MEDIA_TYPE: body must be application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "UNSUPPORTED_MEDIA_TYPE: body must be application/json"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_FAILED: `details` lists every invalid field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "VALIDATION_FAILED: `details` lists every invalid field"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "PRECONDITION_REQUIRED: If-Match header missing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "PRECONDITION_REQUIRED: If-Match header missing"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR: details are logged under the correlation id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "INTERNAL_ERROR: details are logged under the correlation id"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a contact (If-Match optional)",
+        "tags": [
+          "contacts"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          },
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "header",
+            "name": "if-match",
+            "required": false,
+            "description": "Optional. If present, the contact is deleted only if it is still this version."
+          }
+        ],
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No content"
+          },
+          "400": {
+            "description": "INVALID_REQUEST: malformed JSON, query parameter, path id or header",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "INVALID_REQUEST: malformed JSON, query parameter, path id or header"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED (no or expired session) or INVALID_CREDENTIALS (login)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "UNAUTHENTICATED (no or expired session) or INVALID_CREDENTIALS (login)"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "NOT_FOUND"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "VERSION_CONFLICT: If-Match is stale. `details.currentVersion` and the ETag header give the current version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "VERSION_CONFLICT: If-Match is stale. `details.currentVersion` and the ETag header give the current version"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR: details are logged under the correlation id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "code",
+                    "message",
+                    "correlationId"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "Stable machine-readable code"
+                    },
+                    "message": {
+                      "type": "string",
+                      "description": "Human-readable summary; safe to show to users"
+                    },
+                    "details": {},
+                    "correlationId": {
+                      "type": "string",
+                      "description": "Matches the x-correlation-id response header and the server log line"
+                    }
+                  },
+                  "description": "INTERNAL_ERROR: details are logged under the correlation id"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "auth",
+      "description": "Sign in and out"
+    },
+    {
+      "name": "contacts",
+      "description": "Contact management (requires a session)"
+    },
+    {
+      "name": "health",
+      "description": "Liveness and readiness probes"
+    }
+  ]
+}

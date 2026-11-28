@@ -1,20 +1,26 @@
 import type { FastifyPluginAsyncTypebox } from '@fastify/type-provider-typebox';
 import {
   API_PREFIX,
-  ApiErrorSchema,
   ContactIdParamsSchema,
   ContactInputSchema,
   ContactListQuerySchema,
   ContactListSchema,
   ContactSchema,
   ERROR_CODES,
+  LIST_DEFAULTS,
 } from '@contacts/shared';
 import { etagFor, parseIfMatch } from '../http/etag.js';
+import {
+  COOKIE_SECURITY,
+  described,
+  errorResponses,
+  ETAG_HEADER,
+  IfMatchHeadersSchema,
+  NO_CONTENT,
+} from '../http/schema-docs.js';
 import { HttpError } from '../http/http-error.js';
 import { toContactDto } from './contact.dto.js';
 import { ContactsRepository } from './contacts.repository.js';
-
-const errors = { '4xx': ApiErrorSchema, '5xx': ApiErrorSchema };
 
 /**
  * REST resource `/api/contacts`. These handlers only translate HTTP to and from
@@ -32,14 +38,23 @@ export const contactsRoutes: FastifyPluginAsyncTypebox = async (app) => {
     '/contacts',
     {
       schema: {
+        tags: ['contacts'],
         summary: 'List contacts (paginated, searchable, sortable)',
+        description:
+          'Sorting always ends with a unique key, so pages never overlap or skip rows. Unknown or out-of-range parameters return 400.',
+        security: COOKIE_SECURITY,
         querystring: ContactListQuerySchema,
-        response: { 200: ContactListSchema, ...errors },
+        response: {
+          200: described(ContactListSchema, 'One page of contacts'),
+          ...errorResponses(400, 401),
+        },
       },
     },
     async (req) => {
-      const { page, pageSize } = req.query;
-      const { items, total } = await repo.list(req.query);
+      // Ajv has already filled defaults in. Spreading LIST_DEFAULTS again just gives the type system that guarantee.
+      const query = { ...LIST_DEFAULTS, ...req.query };
+      const { page, pageSize } = query;
+      const { items, total } = await repo.list(query);
       return {
         items: items.map(toContactDto),
         page,
@@ -54,9 +69,17 @@ export const contactsRoutes: FastifyPluginAsyncTypebox = async (app) => {
     '/contacts',
     {
       schema: {
+        tags: ['contacts'],
         summary: 'Create a contact',
+        security: COOKIE_SECURITY,
         body: ContactInputSchema,
-        response: { 201: ContactSchema, ...errors },
+        response: {
+          201: described(ContactSchema, 'Created', {
+            ...ETAG_HEADER,
+            Location: { type: 'string', description: 'URL of the new contact' },
+          }),
+          ...errorResponses(400, 401, 409, 413, 415, 422),
+        },
       },
     },
     async (req, reply) => {
@@ -73,9 +96,14 @@ export const contactsRoutes: FastifyPluginAsyncTypebox = async (app) => {
     '/contacts/:id',
     {
       schema: {
+        tags: ['contacts'],
         summary: 'Get a contact',
+        security: COOKIE_SECURITY,
         params: ContactIdParamsSchema,
-        response: { 200: ContactSchema, ...errors },
+        response: {
+          200: described(ContactSchema, 'The contact', ETAG_HEADER),
+          ...errorResponses(400, 401, 404),
+        },
       },
     },
     async (req, reply) => {
@@ -91,10 +119,18 @@ export const contactsRoutes: FastifyPluginAsyncTypebox = async (app) => {
     '/contacts/:id',
     {
       schema: {
+        tags: ['contacts'],
         summary: 'Replace a contact (requires If-Match)',
+        description:
+          'Full replacement of the writable fields. An omitted `phone` or `tags` is cleared.',
+        security: COOKIE_SECURITY,
         params: ContactIdParamsSchema,
+        headers: IfMatchHeadersSchema(true),
         body: ContactInputSchema,
-        response: { 200: ContactSchema, ...errors },
+        response: {
+          200: described(ContactSchema, 'Updated; the version has gone up by 1', ETAG_HEADER),
+          ...errorResponses(400, 401, 404, 409, 412, 413, 415, 422, 428),
+        },
       },
     },
     async (req, reply) => {
@@ -117,9 +153,12 @@ export const contactsRoutes: FastifyPluginAsyncTypebox = async (app) => {
     '/contacts/:id',
     {
       schema: {
+        tags: ['contacts'],
         summary: 'Delete a contact (If-Match optional)',
+        security: COOKIE_SECURITY,
         params: ContactIdParamsSchema,
-        response: { 204: { type: 'null' }, ...errors },
+        headers: IfMatchHeadersSchema(false),
+        response: { 204: NO_CONTENT, ...errorResponses(400, 401, 404, 412) },
       },
     },
     async (req, reply) => {

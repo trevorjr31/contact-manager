@@ -2,7 +2,6 @@ import type { FastifyPluginAsyncTypebox } from '@fastify/type-provider-typebox';
 import type { CookieSerializeOptions } from '@fastify/cookie';
 import {
   API_PREFIX,
-  ApiErrorSchema,
   ERROR_CODES,
   LoginRequestSchema,
   SESSION_COOKIE,
@@ -10,10 +9,9 @@ import {
 } from '@contacts/shared';
 import type { Config } from '../config.js';
 import { HttpError } from '../http/http-error.js';
+import { COOKIE_SECURITY, described, errorResponses, NO_CONTENT } from '../http/schema-docs.js';
 import { getDummyHash, verifyPassword } from './password.js';
 import { toUser, UsersRepository } from './users.repository.js';
-
-const errors = { '4xx': ApiErrorSchema, '5xx': ApiErrorSchema };
 
 export const authRoutes: FastifyPluginAsyncTypebox<{ config: Config }> = async (
   app,
@@ -32,9 +30,19 @@ export const authRoutes: FastifyPluginAsyncTypebox<{ config: Config }> = async (
     '/auth/login',
     {
       schema: {
+        tags: ['auth'],
         summary: 'Sign in; sets the httpOnly session cookie',
         body: LoginRequestSchema,
-        response: { 200: SessionSchema, ...errors },
+        response: {
+          200: described(SessionSchema, 'Signed in', {
+            'Set-Cookie': {
+              type: 'string',
+              description:
+                '`session=<JWT>; HttpOnly; SameSite=Strict; Path=/api; Max-Age=…` (+ `Secure` in production)',
+            },
+          }),
+          ...errorResponses(400, 401, 415, 422, 429),
+        },
       },
       // Slows down password guessing. The limit is per client IP. With more than one
       // instance, the counter needs a shared store (Redis); see README.
@@ -67,8 +75,9 @@ export const authRoutes: FastifyPluginAsyncTypebox<{ config: Config }> = async (
     '/auth/logout',
     {
       schema: {
+        tags: ['auth'],
         summary: 'Sign out; clears the session cookie',
-        response: { 204: { type: 'null' }, ...errors },
+        response: { 204: NO_CONTENT, ...errorResponses() },
       },
     },
     async (_req, reply) => {
@@ -83,8 +92,10 @@ export const authRoutes: FastifyPluginAsyncTypebox<{ config: Config }> = async (
     {
       onRequest: app.authenticate,
       schema: {
+        tags: ['auth'],
         summary: 'Current session (the UI calls this on load)',
-        response: { 200: SessionSchema, ...errors },
+        security: COOKIE_SECURITY,
+        response: { 200: described(SessionSchema, 'The signed-in user'), ...errorResponses(401) },
       },
     },
     async (req, reply) => {

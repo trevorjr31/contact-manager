@@ -16,6 +16,8 @@ export interface Config {
   cookieSecure: boolean;
   /** Login attempts allowed per client IP per minute. */
   loginRateLimitPerMinute: number;
+  /** Serve the OpenAPI document and Swagger UI. On by default outside production. */
+  apiDocsEnabled: boolean;
 }
 
 const NODE_ENVS = ['development', 'test', 'production'] as const;
@@ -67,6 +69,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     jwtSecret,
     sessionTtlSeconds: int('SESSION_TTL_SECONDS', env.SESSION_TTL_SECONDS, 3600, 60, 7 * 86400),
     cookieSecure: bool('COOKIE_SECURE', env.COOKIE_SECURE, isProd),
+    apiDocsEnabled: bool('API_DOCS_ENABLED', env.API_DOCS_ENABLED, !isProd),
     loginRateLimitPerMinute: int(
       'LOGIN_RATE_LIMIT_PER_MINUTE',
       env.LOGIN_RATE_LIMIT_PER_MINUTE,

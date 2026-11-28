@@ -98,6 +98,14 @@ export const ContactSchema = Type.Object({
 });
 export type Contact = Static<typeof ContactSchema>;
 
+/** Defaults for omitted list parameters. They appear in the schema and the OpenAPI doc, and are applied in the route. */
+export const LIST_DEFAULTS = {
+  page: 1,
+  pageSize: PAGE_SIZE_DEFAULT,
+  sort: 'lastName',
+  order: 'asc',
+} as const satisfies { page: number; pageSize: number; sort: ContactSortField; order: SortOrder };
+
 export const ContactListQuerySchema = Type.Object(
   {
     q: Type.Optional(
@@ -106,10 +114,14 @@ export const ContactListQuerySchema = Type.Object(
         description: 'Each word must prefix-match first name, last name or email',
       }),
     ),
-    page: Type.Integer({ minimum: 1, default: 1, description: '1-based' }),
-    pageSize: Type.Integer({ minimum: 1, maximum: PAGE_SIZE_MAX, default: PAGE_SIZE_DEFAULT }),
-    sort: Type.Enum(CONTACT_SORT_FIELDS, { default: 'lastName' }),
-    order: Type.Enum(SORT_ORDERS, { default: 'asc' }),
+    page: Type.Optional(
+      Type.Integer({ minimum: 1, default: LIST_DEFAULTS.page, description: '1-based' }),
+    ),
+    pageSize: Type.Optional(
+      Type.Integer({ minimum: 1, maximum: PAGE_SIZE_MAX, default: LIST_DEFAULTS.pageSize }),
+    ),
+    sort: Type.Optional(Type.Enum(CONTACT_SORT_FIELDS, { default: LIST_DEFAULTS.sort })),
+    order: Type.Optional(Type.Enum(SORT_ORDERS, { default: LIST_DEFAULTS.order })),
   },
   { additionalProperties: false },
 );
