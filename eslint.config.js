@@ -23,6 +23,20 @@ export default tseslint.config(
     languageOptions: { globals: globals.node },
   },
   {
+    // k6 scripts run in k6's own JS runtime, and slow-queries.js in mongosh. Declare their globals.
+    files: ['load/**/*.js'],
+    languageOptions: {
+      globals: {
+        __ENV: 'readonly',
+        __VU: 'readonly',
+        __ITER: 'readonly',
+        console: 'readonly',
+        db: 'readonly',
+        print: 'readonly',
+      },
+    },
+  },
+  {
     files: ['web/**/*.{ts,tsx}'],
     languageOptions: { globals: globals.browser },
     plugins: { 'react-hooks': reactHooks, 'react-refresh': reactRefresh },

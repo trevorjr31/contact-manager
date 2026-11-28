@@ -11,6 +11,10 @@
 #   JWT_SECRET=$(openssl rand -base64 48) docker compose --profile app up --build
 #     The production image: one container serving API + UI, after a one-off migration job.
 #     → http://localhost:8080
+#
+#   npm run load:smoke | load:test | load:stress | load:soak | load:contention | load:login
+#     Load tests (k6) against the production image, sized like one Cloud Run instance, with its
+#     own 100k-contact database. See README "Load testing".
 
 # Shared by the dev containers: the Node version from .nvmrc, the repo mounted at /app, and
 # Linux node_modules kept in named volumes. The host's node_modules are never used inside the
@@ -46,7 +50,7 @@ services:
   # Installs dependencies into the Linux node_modules volumes. Fast when nothing has changed.
   dev-deps:
     <<: *dev-node
-    profiles: [dev]
+    profiles: [dev, load]
     command: ['npm', 'ci', '--no-audit', '--no-fund']
 
   # Builds the shared package, applies migrations, and creates demo data plus the demo login.
@@ -96,6 +100,86 @@ services:
       - '${DEV_WEB_PORT:-5173}:5173'
     depends_on:
       api:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------- load profile --------------
+  # A dedicated database (contacts_load), reset and seeded with LOAD_SEED_COUNT contacts on
+  # every run, so results are comparable between runs. Fixed seed, so the data is the same each time.
+  load-seed:
+    <<: *dev-node
+    profiles: [load]
+    environment:
+      <<: *dev-env
+      MONGO_URL: mongodb://mongo:27017/contacts_load
+      SEED_USER_EMAIL: load@example.com
+      SEED_USER_PASSWORD: load-test-password-123
+    command:
+      - sh
+      - -c
+      - npm run build -w @contacts/shared && npm run migrate -w @contacts/api && npm run seed -w @contacts/api -- --count ${LOAD_SEED_COUNT:-100000} --seed 1 --reset
+    depends_on:
+      mongo:
+        condition: service_healthy
+      dev-deps:
+        condition: service_completed_successfully
+
+  # Records every query slower than 50 ms (`npm run load:slow-queries` shows them).
+  load-profiler:
+    image: mongo:7.0
+    profiles: [load]
+    command:
+      - mongosh
+      - --host
+      - mongo
+      - --quiet
+      - contacts_load
+      - --eval
+      - 'db.setProfilingLevel(0); db.system.profile.drop(); db.setProfilingLevel(1, { slowms: 50 })'
+    depends_on:
+      load-seed:
+        condition: service_completed_successfully
+
+  # The production image, with the same limits as one Cloud Run instance (1 vCPU, 512 MiB).
+  load-app:
+    profiles: [load]
+    build: .
+    image: contacts-app:local
+    init: true
+    cpus: 1.0
+    mem_limit: 512m
+    environment:
+      MONGO_URL: mongodb://mongo:27017/contacts_load
+      JWT_SECRET: load-test-only-secret-never-use-in-production-0123456789
+      COOKIE_SECURE: 'false'
+      LOG_LEVEL: ${LOAD_LOG_LEVEL:-info}
+      # Every k6 request comes from one IP. The limiter is covered by API tests, not here.
+      LOGIN_RATE_LIMIT_PER_MINUTE: '10000'
+      # Outlasts a soak test.
+      SESSION_TTL_SECONDS: '14400'
+    ports:
+      - '${LOAD_APP_PORT:-8090}:3000'
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3000/api/health/ready']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      load-profiler:
+        condition: service_completed_successfully
+
+  k6:
+    image: grafana/k6:1.4.0
+    profiles: [load]
+    working_dir: /load
+    volumes:
+      - ./load:/load
+    environment:
+      BASE_URL: http://load-app:3000
+      LOAD_USER_EMAIL: load@example.com
+      LOAD_USER_PASSWORD: load-test-password-123
+    command: ['run', 'main.js']
+    depends_on:
+      load-app:
         condition: service_healthy
 
   # ---------------------------------------------------------------- app profile ---------------
