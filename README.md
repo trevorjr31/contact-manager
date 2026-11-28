@@ -3,8 +3,8 @@
 A small, production-minded contacts manager built as a take-home assessment. It has a React UI, a
 Fastify REST API and MongoDB storage, all written in TypeScript.
 
-> **Status:** steps 1–6 of 8 (scaffold, data layer, REST API with optimistic concurrency,
-> auth, OpenAPI and operability, web UI) are done. See [Progress](#progress) for what
+> **Status:** steps 1–7 of 8 (scaffold, data layer, REST API with optimistic concurrency,
+> auth, OpenAPI and operability, web UI, test suite) are done. See [Progress](#progress) for what
 > is built so far and what comes next.
 
 ## Tech stack
@@ -67,6 +67,9 @@ Fastify REST API and MongoDB storage, all written in TypeScript.
 │       ├── contacts/       # form model + validation, list URL state, ContactForm
 │       ├── pages/          # Login, List, Detail, Create, Edit, NotFound
 │       └── styles.css      # tokens, light/dark, responsive table → cards
+│   └── test/               # Vitest + Testing Library + MSW fake API
+├── e2e/                    # Playwright end-to-end + axe accessibility specs
+├── playwright.config.ts    # e2e stack: API :3100 + built UI :5174 + contacts_e2e database
 ├── docker-compose.yml      # local MongoDB 7
 └── tsconfig.base.json      # shared strict compiler settings
 ```
@@ -98,18 +101,19 @@ Open http://localhost:5173 and sign in with the demo login from `api/.env.exampl
 
 ### Scripts (run from the repo root)
 
-| Script                 | What it does                                                                 |
-| ---------------------- | ---------------------------------------------------------------------------- |
-| `npm run dev`          | Builds `shared`, runs migrations, then runs all three packages in watch mode |
-| `npm run build`        | Production build of every package                                            |
-| `npm run typecheck`    | `tsc --noEmit` in every package                                              |
-| `npm run lint`         | ESLint across the repo                                                       |
-| `npm run format`       | Prettier write (`format:check` for CI)                                       |
-| `npm test`             | Runs every package's tests (needs MongoDB running, see [Testing](#testing))  |
-| `npm run db:up / down` | Start or stop the local MongoDB container                                    |
-| `npm run db:migrate`   | Apply pending migrations to `MONGO_URL`                                      |
-| `npm run db:seed`      | Insert fake contacts. See [Seed data](#seed-data)                            |
-| `npm run openapi`      | Regenerate `api/openapi.json` (`-- --check` fails if it's out of date)       |
+| Script                 | What it does                                                                       |
+| ---------------------- | ---------------------------------------------------------------------------------- |
+| `npm run dev`          | Builds `shared`, runs migrations, then runs all three packages in watch mode       |
+| `npm run build`        | Production build of every package                                                  |
+| `npm run typecheck`    | `tsc --noEmit` in every package                                                    |
+| `npm run lint`         | ESLint across the repo                                                             |
+| `npm run format`       | Prettier write (`format:check` for CI)                                             |
+| `npm test`             | API + web unit/integration tests (API tests need MongoDB, see [Testing](#testing)) |
+| `npm run test:e2e`     | Playwright end-to-end and accessibility tests against the real stack               |
+| `npm run db:up / down` | Start or stop the local MongoDB container                                          |
+| `npm run db:migrate`   | Apply pending migrations to `MONGO_URL`                                            |
+| `npm run db:seed`      | Insert fake contacts. See [Seed data](#seed-data)                                  |
+| `npm run openapi`      | Regenerate `api/openapi.json` (`-- --check` fails if it's out of date)             |
 
 ### Configuration
 
@@ -447,7 +451,7 @@ themes:
 - the unsaved-changes guard
 - session expiry leading back to sign-in
 
-Automated UI tests come in step 7.
+These flows are now also covered by automated tests (see [Testing](#testing)).
 
 ## Data layer
 
@@ -575,16 +579,25 @@ npm run db:seed -- --count 500 --seed 42 --reset
 ## Testing
 
 ```bash
-npm run db:up && npm test
+npm run db:up        # MongoDB, for the API and e2e tests
+npm test             # API integration + web unit/integration (≈ 10s)
+npm run test:e2e     # Playwright: real stack in Chromium (≈ 20s)
 ```
 
-API tests are integration tests against the real MongoDB from docker-compose. Each test file
-creates its own `contacts_test_<random>` database, migrates it, and drops it afterwards, so tests
-are isolated and can run in parallel. A real engine is used on purpose: uniqueness races,
-validator behaviour and query plans are exactly what these tests check, and an in-memory fake
-wouldn't prove them.
+Each layer tests what it's best placed to catch:
 
-Current coverage (122 tests):
+| Layer                      | Tool                                  | Tests | Runs against                                                        |
+| -------------------------- | ------------------------------------- | ----- | ------------------------------------------------------------------- |
+| API integration            | Vitest + `app.inject()`               | 122   | Real MongoDB (a throwaway database per test file)                   |
+| Web unit + integration     | Vitest + Testing Library + MSW, jsdom | 49    | The whole app (real routes and pages) against an in-memory fake API |
+| End-to-end + accessibility | Playwright + axe-core                 | 12    | API + MongoDB + the production UI build, in Chromium                |
+
+### API integration (`api/test`)
+
+The API tests use the real MongoDB from docker-compose. Each test file creates its own
+`contacts_test_<random>` database, migrates it, and drops it afterwards, so tests are isolated
+and can run in parallel. A real engine is used on purpose: uniqueness races, validator behaviour
+and query plans are exactly what these tests check, and an in-memory fake wouldn't prove them.
 
 - migrations: idempotent, expected indexes, validator rejects malformed docs
 - repository: input normalization, case-insensitive email uniqueness, concurrent duplicate
@@ -608,6 +621,76 @@ Current coverage (122 tests):
   security, the If-Match parameter, ETag and Location headers, error responses
 - operability: readiness 200 with MongoDB and 503 without it (liveness stays 200); redaction;
   access-log shape with no query string; log levels by status; health probes not logged
+
+### Web (`web/test`)
+
+These tests render the **whole app**: the real route table in a memory router, the real
+providers, and the real pages. API calls go to an in-memory fake API built with MSW
+([`web/test/fakeApi.ts`](web/test/fakeApi.ts)). It follows the real contract: the error
+envelope, ETag/If-Match, and 401, 404, 409, 412 and 428. Every request is recorded, so tests can
+assert on what was sent (e.g. "exactly one POST", "If-Match was `"2"`"). The tests use queries
+by role and label, the way a user and assistive technology find things.
+
+- **unit:**
+  - form conversion (trimming, phone formatting, tag de-duplication)
+  - client validation messages, word for word the same as the API's
+  - the fetch client's mapping of 422, 502 and network errors
+  - the open-redirect guard on `?next=`
+- **auth:**
+  - a signed-out deep link goes to sign-in and back to the same URL
+  - wrong password and missing fields
+  - an unsafe `next` is ignored
+  - a session that expires mid-use leads to sign-in with the page remembered
+  - sign out
+- **list:**
+  - empty and no-match states, the announced result count
+  - search is debounced into the URL (one request for three keystrokes)
+  - sort and page live in the URL, with `aria-sort`
+  - invalid URL parameters fall back to defaults
+  - a 500 shows a reference id, and retry recovers
+- **create and edit:**
+  - the error summary is focused and no request is sent
+  - field errors update live
+  - success and duplicate-email 409
+  - **only one POST for repeated clicks and Enter**
+  - unsaved-changes guard
+  - edit sends If-Match
+  - **conflict: shows the other person's fields, keeps mine; overwrite sends the new If-Match;
+    "use theirs" resets the form**
+  - deleted while editing; not found
+- **detail and delete:**
+  - Cancel deletes nothing, and focus starts on Cancel
+  - delete sends If-Match and returns to the list the user came from
+  - a 412 on delete shows the latest version instead of deleting
+
+The tests were checked by breaking code on purpose: removing the double-submit guard, or sending
+an unquoted If-Match, fails 5 tests.
+
+### End-to-end (`e2e/`)
+
+Playwright starts an isolated stack: the API on :3100 and the **production UI build** on :5174
+(`vite preview`). It uses its own `contacts_e2e` database, migrated and seeded fresh with a
+fixed seed on every run, and its own test login. It never touches the dev servers or dev data.
+
+- **Full journey:** sign in, create, find through search (which survives a reload), edit, then
+  delete, which returns to the same search.
+- **Deep link:** a signed-out link to `/contacts?sort=email&page=2` comes back to exactly that
+  view after sign-in.
+- **Two people, one contact:** two browser sessions edit the same contact. The second sees the
+  first person's change in the conflict panel, keeps their own edit, and can overwrite. No
+  silent lost update.
+- **Accessibility:** an axe-core scan (WCAG 2.1 A/AA) of the sign-in page, the list, the form
+  with errors, and the detail page with the delete dialog open, **in light and dark themes**.
+  The test fails on any serious or critical violation; there are currently none.
+- **Phone width:** no horizontal scrolling at 375px.
+
+### Not covered yet
+
+- **Cross-browser e2e.** Only Chromium runs today. Firefox and WebKit are one line each in
+  `playwright.config.ts`, at the cost of longer runs.
+- **Load and performance tests.** Index use is asserted with `explain()`, but no load test has
+  been run.
+- **Coverage reporting** (`@vitest/coverage-v8`). This would come with CI in step 8.
 
 ## Design decisions and trade-offs
 
@@ -652,6 +735,13 @@ Current coverage (122 tests):
 - **TanStack Query for server state, not Redux or Context.** Caching, de-duplication, retries
   (network and 5xx only, never 4xx) and stale-while-revalidate come built in. The URL holds view
   state, and local component state holds form drafts, so no global store is needed.
+- **The whole app is rendered in UI tests, with MSW at the network edge.** Hooks and API
+  modules aren't mocked, so the tests cover the same wiring users hit, and they keep passing
+  through refactors. The fake API follows the real contract, and the e2e tests then check the
+  real API too.
+- **E2E runs the production build.** The bundle that ships is the bundle that's tested. Vite 8
+  also refuses to start a second dev server for the same project, so this keeps e2e runnable
+  while a dev server is open.
 - **Validation on submit, not on blur.** An error appearing on blur shifts the layout, and can
   move the Save button away mid-click (this happened while testing). After the first submit,
   messages update live.
@@ -692,7 +782,9 @@ Current coverage (122 tests):
       hardened shutdown and crash handling
 - [x] **6. Web UI:** login, list (URL-state search, sort, pagination), detail, create, edit with
       conflict resolution, confirmed delete, every required state, accessible and responsive
-- [ ] 7. Test suite (UI, e2e; API integration tests are already in place)
+- [x] **7. Test suite:** 49 web tests (whole-app integration through an MSW fake API) and 12
+      Playwright e2e tests (full journey, two-user conflict, axe in both themes), on top of the
+      122 API integration tests
 - [ ] 8. Delivery: Dockerfiles, CI, cloud deployment notes
 
 ## Known gaps / next steps
@@ -704,6 +796,5 @@ Current coverage (122 tests):
 - Only login is rate limited. A general per-user limit on the API would come with deployment
   (step 8).
 - `npm test` needs MongoDB running. CI will start it as a service container (step 8).
-- The UI has no automated tests yet (step 7).
 - After a successful delete, the detail query refetches once (a harmless 404) before the page
   navigates away.

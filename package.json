@@ -13,11 +13,12 @@
   "scripts": {
     "dev": "npm run build -w @contacts/shared && npm run db:migrate && concurrently -n shared,api,web -c gray,blue,magenta \"npm run dev -w @contacts/shared\" \"npm run dev -w @contacts/api\" \"npm run dev -w @contacts/web\"",
     "build": "npm run build -w @contacts/shared && npm run build -w @contacts/api && npm run build -w @contacts/web",
-    "typecheck": "npm run build -w @contacts/shared && npm run typecheck --workspaces --if-present",
+    "typecheck": "npm run build -w @contacts/shared && npm run typecheck --workspaces --if-present && tsc -p tsconfig.json",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "npm run build -w @contacts/shared && npm run test --workspaces --if-present",
+    "test:e2e": "playwright test",
     "db:up": "docker compose up -d mongo",
     "db:down": "docker compose down",
     "db:migrate": "npm run migrate -w @contacts/api",
@@ -25,7 +26,9 @@
     "openapi": "npm run build -w @contacts/shared && npm run openapi -w @contacts/api --"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.13.0",
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.1",
     "@types/node": "^20.19.43",
     "concurrently": "^9.2.5",
     "eslint": "^10.16.0",

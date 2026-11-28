@@ -1,11 +1,14 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { RouterProvider } from 'react-router';
-import { queryClient } from './api/queryClient';
+import { createBrowserRouter, RouterProvider } from 'react-router';
+import { createQueryClient } from './api/queryClient';
 import { AnnouncerProvider } from './components/Announcer';
-import { router } from './router';
+import { routes } from './router';
 import './styles.css';
+
+const queryClient = createQueryClient();
+const router = createBrowserRouter(routes);
 
 const root = document.getElementById('root');
 if (!root) throw new Error('#root element missing');
