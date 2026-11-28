@@ -95,7 +95,7 @@ The root `dev`, `build`, `typecheck` and `test` scripts build `shared` first.
 
 ```bash
 npm install
-cp api/.env.example api/.env   # optional; the defaults match docker-compose
+cp api/.env.example api/.env   # optional; loaded automatically outside production
 npm run db:up                  # start MongoDB in Docker
 npm run db:migrate             # create collection + indexes (dev also does this on start)
 npm run db:seed -- --reset     # 200 fake contacts + the demo login (see "Authentication")
@@ -125,22 +125,23 @@ Open http://localhost:5173 and sign in with the demo login from `api/.env.exampl
 
 The API reads only environment variables, and an invalid value stops it at startup.
 
-| Variable                                 | Default                               | Notes                                                                                     |
-| ---------------------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `NODE_ENV`                               | `development`                         | `development` \| `test` \| `production`                                                   |
-| `HOST`                                   | `0.0.0.0`                             |                                                                                           |
-| `PORT`                                   | `3000`                                |                                                                                           |
-| `LOG_LEVEL`                              | `info`                                | pino levels, or `silent`                                                                  |
-| `MONGO_URL`                              | `mongodb://localhost:27017/contacts`  | The database name comes from the URL path                                                 |
-| `MONGO_TEST_URL`                         | `mongodb://localhost:27017`           | Tests only. Each test file creates and drops its own database                             |
-| `JWT_SECRET`                             | dev-only constant                     | **Required in production**, ≥ 32 chars (`openssl rand -base64 48`)                        |
-| `SESSION_TTL_SECONDS`                    | `3600`                                | Session (JWT + cookie) lifetime, 60s–7d                                                   |
-| `COOKIE_SECURE`                          | `true` in production, else `false`    | `Secure` flag on the session cookie                                                       |
-| `LOGIN_RATE_LIMIT_PER_MINUTE`            | `10`                                  | Login attempts per client IP per minute                                                   |
-| `API_DOCS_ENABLED`                       | `false` in production, else `true`    | Serve Swagger UI at `/api/docs` and the spec at `/api/openapi.json`                       |
-| `STATIC_DIR`                             | unset (Docker image: `/app/web/dist`) | Serve the built UI from the API, on the same origin                                       |
-| `TRUST_PROXY`                            | `false`                               | Set behind a load balancer (e.g. `1`), so client IPs and the login rate limit are correct |
-| `SEED_USER_EMAIL` / `SEED_USER_PASSWORD` | see `api/.env.example`                | Demo login created by `npm run db:seed`                                                   |
+| Variable                                 | Default                               | Notes                                                                                                                                                         |
+| ---------------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                               | `development`                         | `development` \| `test` \| `production`                                                                                                                       |
+| `HOST`                                   | `0.0.0.0`                             |                                                                                                                                                               |
+| `PORT`                                   | `3000`                                |                                                                                                                                                               |
+| `LOG_LEVEL`                              | `info`                                | pino levels, or `silent`                                                                                                                                      |
+| `MONGO_URL`                              | `mongodb://localhost:27017/contacts`  | `mongodb://` or `mongodb+srv://`. May hold credentials, so it is never logged                                                                                 |
+| `MONGO_DB_NAME`                          | from the `MONGO_URL` path             | Database name. Set it when the URL has no path (common for hosted clusters). The app refuses to start if neither gives one, rather than silently using `test` |
+| `MONGO_TEST_URL`                         | `mongodb://localhost:27017`           | Tests only. Each test file creates and drops its own database                                                                                                 |
+| `JWT_SECRET`                             | dev-only constant                     | **Required in production**, ≥ 32 chars (`openssl rand -base64 48`)                                                                                            |
+| `SESSION_TTL_SECONDS`                    | `3600`                                | Session (JWT + cookie) lifetime, 60s–7d                                                                                                                       |
+| `COOKIE_SECURE`                          | `true` in production, else `false`    | `Secure` flag on the session cookie                                                                                                                           |
+| `LOGIN_RATE_LIMIT_PER_MINUTE`            | `10`                                  | Login attempts per client IP per minute                                                                                                                       |
+| `API_DOCS_ENABLED`                       | `false` in production, else `true`    | Serve Swagger UI at `/api/docs` and the spec at `/api/openapi.json`                                                                                           |
+| `STATIC_DIR`                             | unset (Docker image: `/app/web/dist`) | Serve the built UI from the API, on the same origin                                                                                                           |
+| `TRUST_PROXY`                            | `false`                               | Set behind a load balancer (e.g. `1`), so client IPs and the login rate limit are correct                                                                     |
+| `SEED_USER_EMAIL` / `SEED_USER_PASSWORD` | see `api/.env.example`                | Demo login created by `npm run db:seed`                                                                                                                       |
 
 ## API
 
@@ -377,7 +378,11 @@ Every non-2xx response has the same body:
   - Expected 4xx (401, 422, 409…) log at `info`. Their error code is at `debug`.
 - **Health probes aren't logged.** Orchestrators call them every few seconds.
 - **Redaction as a safety net:** cookies, `Authorization`, `Set-Cookie`, and any `password`,
-  `passwordHash` or `token` field are replaced with `[redacted]`, wherever they appear.
+  `passwordHash` or `token` field are replaced with `[redacted]`, at the top level or one level
+  down.
+- **Cloud Logging format outside development:** `severity` (INFO, WARNING, ERROR, CRITICAL),
+  `message`, and an ISO `time`. Google Cloud Logging then shows the right level and summary
+  without any parsing config.
 - **Request bodies are never logged.**
 
 ### Process lifecycle
@@ -753,31 +758,134 @@ Jobs run in parallel, and a newer push cancels an older run on the same branch. 
 hasn't run on GitHub yet, because this repository has no remote. Each step was run locally,
 including the Docker smoke-test commands against the local image.
 
-### Running in the cloud (reference design)
+When CI passes on `main`, [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) deploys
+to Google Cloud. See below.
 
-This is a plan for AWS, not code; infrastructure as code is the first item under
-[What I'd do next](#what-id-do-next).
+### Deploying to Google Cloud
+
+Production runs the image above as **one Cloud Run service**: the API serves the UI, on one
+origin. Secrets come from **Secret Manager**, and the database is an external MongoDB reached
+by URL.
 
 ```
- Route 53 ─▶ ALB (TLS via ACM, WAF rate rules) ─▶ ECS Fargate service (2+ tasks, this image)
-                                                      │  JSON logs → CloudWatch
-                                                      ▼
-                                         MongoDB Atlas (replica set, private endpoint, PITR backups)
+ browser ─HTTPS─▶ Cloud Run service "contacts"          (this image, 0–10 instances, autoscaled)
+                    │  env from Secret Manager: MONGO_URL, JWT_SECRET
+                    │  JSON logs → Cloud Logging
+                    └─(optional VPC egress + Cloud NAT static IP)─▶ production MongoDB (by URL)
+
+ GitHub Actions ─OIDC─▶ Artifact Registry ─▶ Cloud Run Job "contacts-migrate" ─▶ new service revision
 ```
 
-| Concern           | Choice                                                                                                                                                                                                                                                                                                   |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Compute           | **ECS Fargate.** Runs the container as-is, with no servers to patch. Cloud Run + Atlas is an equally good, simpler choice on GCP.                                                                                                                                                                        |
-| Database          | **MongoDB Atlas.** A managed replica set, point-in-time backups, and VPC private endpoints, so the database has no public exposure.                                                                                                                                                                      |
-| Secrets           | `JWT_SECRET` and the Atlas URL in **Secrets Manager**, injected as task environment variables. Nothing secret lives in the image or the repo.                                                                                                                                                            |
-| TLS               | Terminates at the ALB (ACM certificate). The app then runs with `COOKIE_SECURE=true` (the production default), HSTS on, and **`TRUST_PROXY=1`**, so client IPs, and with them the login rate limit, are real.                                                                                            |
-| Health checks     | ALB target group → `/api/health/ready`, which pulls a task out of rotation if it can't reach MongoDB. ECS container health check → `/api/health`, which restarts a stuck process.                                                                                                                        |
-| Release           | GitHub Actions authenticates through **OIDC** (no stored AWS keys) and pushes the image to ECR. A one-off ECS task runs `node api/dist/migrate.js`; if it fails, the deploy stops. Then a rolling ECS deploy with the circuit breaker, which rolls back automatically if new tasks never become healthy. |
-| Shutdown          | ALB deregistration delay of about 30s and an ECS stop timeout of at least 15s. Together with the app's 10s drain (new requests get 503), deploys drop no requests.                                                                                                                                       |
-| Scaling           | Target-tracking on CPU and request count. The app is stateless (JWT sessions, no local files), so it scales out freely, with one exception below.                                                                                                                                                        |
-| Rate limiting     | The login limit is in memory per task. With more than one task, either back it with Redis (ElastiCache) or rely on a WAF rate-based rule at the edge. I'd use the WAF rule, and keep the in-app limit as a second layer.                                                                                 |
-| Observability     | JSON logs → CloudWatch Logs Insights, queried by `correlationId`, `route` and `statusCode`. Alarms on 5xx rate, p95 latency and readiness failures. OpenTelemetry → X-Ray or another tracing backend as the next step.                                                                                   |
-| Cost (indicative) | 2 small Fargate tasks + ALB + Atlas M10: roughly $100–150 a month. An Atlas M0 or shared tier is enough for a demo.                                                                                                                                                                                      |
+#### How a deploy works ([`deploy.yml`](.github/workflows/deploy.yml))
+
+1. **Trigger:** CI passes on `main`, or someone runs the workflow by hand. It uses a `production`
+   GitHub environment, so required reviewers can be added, and it never runs two deploys at
+   once.
+2. **Auth:** Workload Identity Federation, so **no service-account key is stored in GitHub**.
+3. **Build:** the image is built and pushed to Artifact Registry, tagged with the commit SHA.
+4. **Migrate:** `node api/dist/migrate.js` runs as a Cloud Run Job from the same image, with
+   the same secrets. **A failed migration stops the deploy** before any traffic moves.
+5. **Deploy:** `gcloud run deploy` creates a new revision.
+   - Secrets are mounted as env vars: `--set-secrets MONGO_URL=…:latest,JWT_SECRET=…:latest`.
+   - Plain settings: `NODE_ENV=production`, `MONGO_DB_NAME`, `TRUST_PROXY=1`.
+   - **Startup probe** on `/api/health/ready`, so a revision that can't reach MongoDB never gets
+     traffic, and the previous revision keeps serving.
+   - **Liveness probe** on `/api/health`.
+6. **Smoke test** against the live URL: readiness, the UI shell, and 401 on the API.
+
+#### One-time setup
+
+Replace `PROJECT`, `REGION` (e.g. `europe-west2`) and `OWNER/REPO`.
+
+```bash
+gcloud config set project PROJECT
+gcloud services enable run.googleapis.com artifactregistry.googleapis.com \
+  secretmanager.googleapis.com iamcredentials.googleapis.com
+
+# Image registry
+gcloud artifacts repositories create contacts --repository-format=docker --location=REGION
+
+# Secrets. Paste the production Mongo URL; generate a fresh JWT secret.
+printf '%s' 'mongodb+srv://USER:PASS@HOST/?retryWrites=true' | \
+  gcloud secrets create contacts-mongo-url --data-file=-
+openssl rand -base64 48 | tr -d '\n' | gcloud secrets create contacts-jwt-secret --data-file=-
+
+# Runtime identity: can read only these two secrets
+gcloud iam service-accounts create contacts-run
+for s in contacts-mongo-url contacts-jwt-secret; do
+  gcloud secrets add-iam-policy-binding $s \
+    --member=serviceAccount:contacts-run@PROJECT.iam.gserviceaccount.com \
+    --role=roles/secretmanager.secretAccessor
+done
+
+# Deploy identity, used by GitHub Actions
+gcloud iam service-accounts create contacts-deploy
+for r in roles/run.admin roles/artifactregistry.writer; do
+  gcloud projects add-iam-policy-binding PROJECT \
+    --member=serviceAccount:contacts-deploy@PROJECT.iam.gserviceaccount.com --role=$r
+done
+gcloud iam service-accounts add-iam-policy-binding contacts-run@PROJECT.iam.gserviceaccount.com \
+  --member=serviceAccount:contacts-deploy@PROJECT.iam.gserviceaccount.com \
+  --role=roles/iam.serviceAccountUser
+
+# Workload Identity Federation: only this repository can act as the deploy identity
+gcloud iam workload-identity-pools create github --location=global
+gcloud iam workload-identity-pools providers create-oidc github \
+  --location=global --workload-identity-pool=github \
+  --issuer-uri=https://token.actions.githubusercontent.com \
+  --attribute-mapping=google.subject=assertion.sub,attribute.repository=assertion.repository \
+  --attribute-condition="assertion.repository=='OWNER/REPO'"
+gcloud iam service-accounts add-iam-policy-binding contacts-deploy@PROJECT.iam.gserviceaccount.com \
+  --role=roles/iam.workloadIdentityUser \
+  --member="principalSet://iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/github/attribute.repository/OWNER/REPO"
+```
+
+Then set these **GitHub repository variables**. None of them are secret.
+
+| Variable                                                                                                             | Value                                                                                    |
+| -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `GCP_PROJECT_ID`, `GCP_REGION`                                                                                       | your project and region                                                                  |
+| `GCP_WIF_PROVIDER`                                                                                                   | `projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/github/providers/github` |
+| `GCP_DEPLOY_SA`                                                                                                      | `contacts-deploy@PROJECT.iam.gserviceaccount.com`                                        |
+| `GCP_RUNTIME_SA`                                                                                                     | `contacts-run@PROJECT.iam.gserviceaccount.com`                                           |
+| `MONGO_DB_NAME`                                                                                                      | the production database name (default `contacts`)                                        |
+| optional: `CLOUD_RUN_SERVICE`, `CLOUD_RUN_MIGRATE_JOB`, `GCP_ARTIFACT_REPO`, `MONGO_URL_SECRET`, `JWT_SECRET_SECRET` | override the default names used above                                                    |
+| optional: `CLOUD_RUN_MIN_INSTANCES` / `CLOUD_RUN_MAX_INSTANCES`                                                      | default 0 / 10. Set the minimum to 1 to avoid cold starts                                |
+| optional: `CLOUD_RUN_VPC_NETWORK` + `CLOUD_RUN_VPC_SUBNET`                                                           | route egress through a VPC (see "Reaching MongoDB")                                      |
+
+#### How the app fits Cloud Run
+
+| Concern         | How it's handled                                                                                                                                                                                                                           |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Port            | Deployed with `--port 3000`, matching the image. Cloud Run sets `PORT`, which the app reads.                                                                                                                                               |
+| Secrets         | `MONGO_URL` and `JWT_SECRET` come only from Secret Manager, as env vars. They aren't in the image, the repo or GitHub. The app never logs the Mongo URL, and refuses to start without a ≥32-character JWT secret or a database name.       |
+| Database name   | Hosted Mongo URLs often have no `/dbname`. `MONGO_DB_NAME` supplies it, and startup fails if it's missing rather than writing to `test`.                                                                                                   |
+| Client IP       | `TRUST_PROXY=1`. Google's front end appends the real client IP to `X-Forwarded-For`, so the login rate limit sees users, not Google. Use `2` if you put an external HTTPS load balancer in front.                                          |
+| TLS and cookies | Cloud Run serves HTTPS. `COOKIE_SECURE` defaults to true in production, and HSTS is on.                                                                                                                                                    |
+| Shutdown        | Cloud Run sends SIGTERM and allows 10s. The app stops taking requests and drains within that window.                                                                                                                                       |
+| Logs            | JSON on stdout with `severity` and `message`, so Cloud Logging shows levels and summaries natively. Filter by `jsonPayload.correlationId`.                                                                                                 |
+| Scaling         | The app is stateless (JWT sessions), so Cloud Run can scale it freely. `--concurrency 80`, 1 vCPU, 512 MiB.                                                                                                                                |
+| Rate limiting   | The login limit is in memory per instance, so with N instances the effective limit is up to N×. For a strict global limit, put Cloud Armor rate limiting on an external HTTPS load balancer, or back the limiter with Memorystore (Redis). |
+| Secret rotation | `:latest` is read when an instance starts. After adding a new secret version, redeploy (or run the workflow) to pick it up. Rotating `JWT_SECRET` signs everyone out, by design.                                                           |
+| Custom domain   | Cloud Run domain mapping, or an external HTTPS load balancer (needed anyway for Cloud Armor).                                                                                                                                              |
+
+#### Reaching MongoDB
+
+- **Public endpoint with TLS** (e.g. a hosted cluster): Cloud Run's egress IPs aren't fixed, so
+  an IP allowlist would need `0.0.0.0/0`. Prefer a static egress IP: set
+  `CLOUD_RUN_VPC_NETWORK`/`CLOUD_RUN_VPC_SUBNET` (Direct VPC egress) and add Cloud NAT with a
+  reserved IP. Then allowlist only that IP.
+- **Private networking** (VPC peering or Private Service Connect): the same VPC variables, with
+  no public exposure at all.
+- The Mongo user should have `readWrite` on the contacts database only. Migrations create the
+  collections and indexes, so they need nothing broader.
+
+#### Not verified
+
+`gcloud` isn't installed here and there's no GCP project, so **`deploy.yml` hasn't run**. The
+YAML is validated, the image and migrate-then-run order are smoke-tested locally, and the
+probe and secret flags follow current `gcloud run` syntax. The first real run is where to
+confirm them.
 
 ## Design decisions and trade-offs
 
@@ -848,8 +956,8 @@ This is a plan for AWS, not code; infrastructure as code is the first item under
   config change, because the parameters are stored with each hash. With a native build
   available, argon2id would be the first choice.
 - **The rate limit is in memory, per instance.** That's fine for one instance. With more, the
-  counter needs a shared store (`@fastify/rate-limit` supports Redis), or the limit should move
-  to the gateway or WAF.
+  counter needs a shared store (`@fastify/rate-limit` supports Redis, e.g. Memorystore), or the
+  limit should move to the edge (Cloud Armor).
 - **UUID v4 ids.** Random UUIDs spread inserts across the `_id` index instead of appending at one
   end. That doesn't matter at this scale. UUID v7 would keep insert order if it ever did.
 
@@ -874,6 +982,9 @@ This is a plan for AWS, not code; infrastructure as code is the first item under
 - [x] **7. Test suite:** 49 web tests (whole-app integration through an MSW fake API) and 12
       Playwright e2e tests (full journey, two-user conflict, axe in both themes), on top of the
       122 API integration tests
+- [x] **Production on GCP:** Cloud Run deploy workflow (Workload Identity Federation, Artifact
+      Registry, migrate job, secrets from Secret Manager, probes, smoke test), `MONGO_DB_NAME`
+      with a fail-fast check, Cloud Logging format, setup guide
 - [x] **8. Delivery:** a multi-stage, non-root production image (API serves the UI; strict CSP and
       security headers), Compose profile with a migrate-then-run order, a GitHub Actions
       pipeline (checks, tests, e2e, Docker smoke test), and a cloud reference design
@@ -883,14 +994,16 @@ This is a plan for AWS, not code; infrastructure as code is the first item under
 These were left out on purpose, to stay within the time box. They're listed in roughly the
 order I'd tackle them.
 
-1. **Infrastructure as code** (Terraform or CDK) for the AWS design above, and a CD job that
-   pushes to ECR, runs the migration task, and rolls the ECS service.
+1. **Infrastructure as code** (Terraform) for the one-time GCP setup above: APIs, Artifact
+   Registry, secrets, service accounts, Workload Identity Federation, Cloud NAT. Then the
+   environment can be rebuilt and reviewed like code. Plus a staging service that deploys before
+   production.
 2. **Metrics and tracing with OpenTelemetry** (HTTP and MongoDB auto-instrumentation), with
    dashboards and alerts on 5xx rate, latency and readiness.
 3. **Session revocation:** a per-user `tokenVersion` checked on each request, or short access
    tokens plus refresh tokens. Today a copied token stays valid until it expires (1 hour).
-4. **A shared rate-limit store** (Redis) or WAF rules, plus a general per-user API limit, not
-   just on login.
+4. **A global rate limit:** Cloud Armor on an HTTPS load balancer, or a Memorystore-backed
+   store, plus a general per-user API limit, not just on login.
 5. **Roles and permissions**, if the product needs them (e.g. read-only users). The UI already
    handles 401; adding 403 would follow the same pattern.
 6. **Wider testing:** Firefox and WebKit in Playwright, coverage reporting in CI, and a load test
@@ -907,7 +1020,8 @@ order I'd tackle them.
 - No metrics or tracing (see above).
 - The login rate limit is per instance, in memory.
 - The CI workflow is written and its steps were run locally, but it hasn't run on GitHub (there's
-  no remote).
+  no remote). The deploy workflow hasn't run either (no GCP project here). See
+  [Not verified](#not-verified).
 - `npm test` needs MongoDB running (`npm run db:up`). CI provides it as a service container.
 - After a successful delete, the detail query refetches once (a harmless 404) before the page
   navigates away.

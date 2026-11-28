@@ -8,8 +8,9 @@ declare module 'fastify' {
 }
 
 export interface DbPluginOptions {
-  /** Connect to this URL... */
+  /** Connect to this URL and database... */
   url?: string;
+  dbName?: string;
   /** ...or use an existing connection (tests). The caller then owns closing it. */
   mongo?: Mongo;
 }
@@ -20,8 +21,10 @@ export const dbPlugin = fp<DbPluginOptions>(
     let mongo = opts.mongo;
     const owned = !mongo;
     if (!mongo) {
-      if (!opts.url) throw new Error('dbPlugin requires either `url` or `mongo`');
-      mongo = await connectMongo(opts.url);
+      if (!opts.url || !opts.dbName) {
+        throw new Error('dbPlugin requires either `url` + `dbName` or `mongo`');
+      }
+      mongo = await connectMongo(opts.url, opts.dbName);
       app.log.info({ db: mongo.db.databaseName }, 'connected to MongoDB');
     }
     app.decorate('mongo', mongo);

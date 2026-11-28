@@ -7,7 +7,10 @@ export interface Config {
   host: string;
   port: number;
   logLevel: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
+  /** Connection string. May hold credentials, so it is never logged or echoed in errors. */
   mongoUrl: string;
+  /** From MONGO_DB_NAME, else the URL path (`…/contacts`). Startup fails if neither gives one. */
+  mongoDbName: string;
   /** HMAC key for session JWTs (HS256). At least 32 characters; required in production. */
   jwtSecret: string;
   /** Session lifetime, for both the JWT `exp` and the cookie's Max-Age. */
@@ -58,6 +61,16 @@ function bool(name: string, raw: string | undefined, fallback: boolean): boolean
   throw new Error(`Invalid ${name}="${raw}"; expected true or false`);
 }
 
+/**
+ * The database name in a Mongo connection string's path, or undefined. A regex instead of
+ * `new URL()`, which rejects multi-host strings (`mongodb://a:1,b:2/db`).
+ */
+export function dbNameFromMongoUrl(url: string): string | undefined {
+  const match = /^mongodb(?:\+srv)?:\/\/[^/]+\/([^?#]*)/.exec(url);
+  const name = match?.[1] ? decodeURIComponent(match[1]) : '';
+  return name || undefined;
+}
+
 function trustProxy(raw: string | undefined): boolean | number | string {
   if (raw === undefined || raw === '' || raw === 'false') return false;
   if (raw === 'true') return true;
@@ -78,12 +91,25 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     );
   }
 
+  const mongoUrl = env.MONGO_URL || 'mongodb://localhost:27017/contacts';
+  if (!/^mongodb(\+srv)?:\/\//.test(mongoUrl)) {
+    throw new Error('MONGO_URL must start with mongodb:// or mongodb+srv://');
+  }
+  // Without a database name the driver silently uses one called "test". Refuse instead.
+  const mongoDbName = env.MONGO_DB_NAME || dbNameFromMongoUrl(mongoUrl);
+  if (!mongoDbName) {
+    throw new Error(
+      'No MongoDB database name: add it to the MONGO_URL path (…/contacts) or set MONGO_DB_NAME',
+    );
+  }
+
   return {
     nodeEnv,
     host: env.HOST ?? '0.0.0.0',
     port: int('PORT', env.PORT, 3000, 0, 65535),
     logLevel: oneOf('LOG_LEVEL', env.LOG_LEVEL ?? 'info', LOG_LEVELS),
-    mongoUrl: env.MONGO_URL ?? 'mongodb://localhost:27017/contacts',
+    mongoUrl,
+    mongoDbName,
     jwtSecret,
     sessionTtlSeconds: int('SESSION_TTL_SECONDS', env.SESSION_TTL_SECONDS, 3600, 60, 7 * 86400),
     cookieSecure: bool('COOKIE_SECURE', env.COOKIE_SECURE, isProd),

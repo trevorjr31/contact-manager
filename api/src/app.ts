@@ -13,7 +13,7 @@ import { authPlugin } from './auth/auth.plugin.js';
 import { authRoutes } from './auth/auth.routes.js';
 import { healthRoutes } from './health/health.routes.js';
 import { openapiPlugin } from './http/openapi.js';
-import { AccessLogController, LOG_REDACT_PATHS } from './http/logging.js';
+import { AccessLogController, loggerOptions } from './http/logging.js';
 import { securityPlugin } from './http/security.js';
 import { staticPlugin, wantsSpaShell } from './http/static.js';
 
@@ -31,13 +31,7 @@ const BODY_LIMIT_BYTES = 16 * 1024;
  */
 export async function buildApp(config: Config, deps: AppDeps = {}): Promise<FastifyInstance> {
   const app = Fastify({
-    logger: {
-      level: config.logLevel,
-      redact: { paths: LOG_REDACT_PATHS, censor: '[redacted]' },
-      ...(config.nodeEnv === 'development' && {
-        transport: { target: 'pino-pretty', options: { translateTime: 'SYS:HH:MM:ss' } },
-      }),
-    },
+    logger: loggerOptions(config),
     genReqId,
     requestIdHeader: false, // genReqId reads and validates the header itself
     logController: new AccessLogController(),
@@ -73,7 +67,10 @@ export async function buildApp(config: Config, deps: AppDeps = {}): Promise<Fast
 
   await app.register(securityPlugin, { config });
 
-  await app.register(dbPlugin, deps.mongo ? { mongo: deps.mongo } : { url: config.mongoUrl });
+  await app.register(
+    dbPlugin,
+    deps.mongo ? { mongo: deps.mongo } : { url: config.mongoUrl, dbName: config.mongoDbName },
+  );
 
   // Registered before any route, so it sees every route's schema.
   await app.register(openapiPlugin, { config });

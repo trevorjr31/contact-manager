@@ -4,14 +4,16 @@
  * start-up. That keeps start-up fast and makes a failed migration block the
  * deploy instead of crash-looping the app.
  */
+import './load-env.js';
 import pino from 'pino';
 import { loadConfig } from './config.js';
 import { connectMongo } from './db/mongo.js';
 import { runMigrations } from './db/migrations/index.js';
+import { loggerOptions } from './http/logging.js';
 
 const config = loadConfig();
-const log = pino({ level: config.logLevel });
-const { client, db } = await connectMongo(config.mongoUrl);
+const log = pino(loggerOptions(config));
+const { client, db } = await connectMongo(config.mongoUrl, config.mongoDbName);
 
 try {
   const applied = await runMigrations(db, log);

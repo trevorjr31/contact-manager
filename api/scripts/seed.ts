@@ -2,6 +2,7 @@
  * Dev and demo data: `npm run db:seed -- [--count 200] [--seed 42] [--reset]`
  * Refuses to run in production and against a database with pending migrations.
  */
+import '../src/load-env.js';
 import { parseArgs } from 'node:util';
 import pino from 'pino';
 import { loadConfig } from '../src/config.js';
@@ -42,7 +43,7 @@ if (config.nodeEnv === 'production') {
   process.exit(1);
 }
 
-const { client, db } = await connectMongo(config.mongoUrl);
+const { client, db } = await connectMongo(config.mongoUrl, config.mongoDbName);
 try {
   const pending = await pendingMigrations(db);
   if (pending.length > 0) {

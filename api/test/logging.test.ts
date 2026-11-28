@@ -88,3 +88,30 @@ describe('logging', () => {
     expect(c.isLogDisabled({ url: '/api/contacts' } as never)).toBe(false);
   });
 });
+
+describe('Cloud Logging format (non-development)', () => {
+  it('writes severity, message and an ISO timestamp', async () => {
+    const { loggerOptions } = await import('../src/http/logging.js');
+    const lines: Record<string, unknown>[] = [];
+    const log = pino(
+      loggerOptions({ nodeEnv: 'production', logLevel: 'info' }),
+      new Writable({
+        write(chunk, _enc, cb) {
+          lines.push(JSON.parse(String(chunk)) as Record<string, unknown>);
+          cb();
+        },
+      }),
+    );
+    log.info({ route: '/api/contacts' }, 'request completed');
+    log.warn('slow');
+    log.error({ password: 'hunter2' }, 'boom');
+    expect(lines.map((l) => [l.severity, l.message])).toEqual([
+      ['INFO', 'request completed'],
+      ['WARNING', 'slow'],
+      ['ERROR', 'boom'],
+    ]);
+    expect(lines[0]).toMatchObject({ route: '/api/contacts', level: 30 });
+    expect(String(lines[0]?.time)).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    expect(JSON.stringify(lines)).not.toContain('hunter2');
+  });
+});

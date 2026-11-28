@@ -1,0 +1,136 @@
+name: Deploy
+
+# Production deploy to Google Cloud Run. Runs after CI passes on main, or by hand.
+#
+#   1. Authenticate to GCP with Workload Identity Federation (no service-account keys stored).
+#   2. Build the image and push it to Artifact Registry, tagged with the commit SHA.
+#   3. Run migrations as a Cloud Run Job from that image. If they fail, the deploy stops here.
+#   4. Deploy a new Cloud Run revision. Secrets come from Secret Manager. Startup and liveness
+#      probes gate traffic.
+#   5. Smoke-test the live URL.
+#
+# One-time GCP setup (APIs, Artifact Registry, secrets, service accounts, Workload Identity
+# Federation) is documented in the README under "Deploying to Google Cloud". Settings are GitHub
+# repository variables (Settings → Secrets and variables → Actions → Variables). Nothing here is
+# secret.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+# Never run two deploys at once, and never cancel one half-way (e.g. mid-migration).
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # for Workload Identity Federation
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # A GitHub environment, so you can add required reviewers before production deploys.
+    environment: production
+    env:
+      PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      REGION: ${{ vars.GCP_REGION }}
+      ARTIFACT_REPO: ${{ vars.GCP_ARTIFACT_REPO || 'contacts' }}
+      SERVICE: ${{ vars.CLOUD_RUN_SERVICE || 'contacts' }}
+      MIGRATE_JOB: ${{ vars.CLOUD_RUN_MIGRATE_JOB || 'contacts-migrate' }}
+      RUNTIME_SA: ${{ vars.GCP_RUNTIME_SA }}
+      MONGO_URL_SECRET: ${{ vars.MONGO_URL_SECRET || 'contacts-mongo-url' }}
+      JWT_SECRET_SECRET: ${{ vars.JWT_SECRET_SECRET || 'contacts-jwt-secret' }}
+      MONGO_DB_NAME: ${{ vars.MONGO_DB_NAME || 'contacts' }}
+      MIN_INSTANCES: ${{ vars.CLOUD_RUN_MIN_INSTANCES || '0' }}
+      MAX_INSTANCES: ${{ vars.CLOUD_RUN_MAX_INSTANCES || '10' }}
+      # Optional: route egress through a VPC (e.g. Cloud NAT with a static IP that the Mongo
+      # provider allowlists, or a private endpoint). Leave unset for public egress.
+      VPC_NETWORK: ${{ vars.CLOUD_RUN_VPC_NETWORK }}
+      VPC_SUBNET: ${{ vars.CLOUD_RUN_VPC_SUBNET }}
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - name: Check configuration
+        run: |
+          missing=0
+          for v in PROJECT_ID REGION RUNTIME_SA; do
+            if [ -z "${!v}" ]; then echo "::error::Repository variable for $v is not set"; missing=1; fi
+          done
+          if [ -z "${{ vars.GCP_WIF_PROVIDER }}" ] || [ -z "${{ vars.GCP_DEPLOY_SA }}" ]; then
+            echo "::error::GCP_WIF_PROVIDER and GCP_DEPLOY_SA must be set"; missing=1
+          fi
+          exit $missing
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build and push image
+        run: |
+          IMAGE="$REGION-docker.pkg.dev/$PROJECT_ID/$ARTIFACT_REPO/contacts:$SHA"
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Run database migrations (Cloud Run Job)
+        run: |
+          vpc=()
+          if [ -n "$VPC_NETWORK" ]; then
+            vpc=(--network "$VPC_NETWORK" --subnet "$VPC_SUBNET" --vpc-egress all-traffic)
+          fi
+          gcloud run jobs deploy "$MIGRATE_JOB" \
+            --project "$PROJECT_ID" --region "$REGION" \
+            --image "$IMAGE" \
+            --service-account "$RUNTIME_SA" \
+            --command node --args api/dist/migrate.js \
+            --set-secrets "MONGO_URL=$MONGO_URL_SECRET:latest,JWT_SECRET=$JWT_SECRET_SECRET:latest" \
+            --set-env-vars "NODE_ENV=production,MONGO_DB_NAME=$MONGO_DB_NAME" \
+            --max-retries 0 --task-timeout 300s \
+            "${vpc[@]}" \
+            --execute-now --wait
+
+      - name: Deploy Cloud Run service
+        run: |
+          vpc=()
+          if [ -n "$VPC_NETWORK" ]; then
+            vpc=(--network "$VPC_NETWORK" --subnet "$VPC_SUBNET" --vpc-egress all-traffic)
+          fi
+          gcloud run deploy "$SERVICE" \
+            --project "$PROJECT_ID" --region "$REGION" \
+            --image "$IMAGE" \
+            --service-account "$RUNTIME_SA" \
+            --port 3000 \
+            --allow-unauthenticated \
+            --set-secrets "MONGO_URL=$MONGO_URL_SECRET:latest,JWT_SECRET=$JWT_SECRET_SECRET:latest" \
+            --set-env-vars "NODE_ENV=production,MONGO_DB_NAME=$MONGO_DB_NAME,TRUST_PROXY=1" \
+            --cpu 1 --memory 512Mi \
+            --concurrency 80 --timeout 30s \
+            --min-instances "$MIN_INSTANCES" --max-instances "$MAX_INSTANCES" \
+            --startup-probe "httpGet.path=/api/health/ready,periodSeconds=5,timeoutSeconds=3,failureThreshold=12" \
+            --liveness-probe "httpGet.path=/api/health,periodSeconds=30,timeoutSeconds=3,failureThreshold=3" \
+            --labels "commit-sha=$SHA" \
+            "${vpc[@]}" \
+            --quiet
+
+      - name: Smoke test the live service
+        run: |
+          URL=$(gcloud run services describe "$SERVICE" --project "$PROJECT_ID" --region "$REGION" --format 'value(status.url)')
+          echo "Service URL: $URL"
+          curl -sf "$URL/api/health/ready" | grep -q '"ready"'
+          curl -sf -H 'accept: text/html' "$URL/" | grep -q '<div id="root">'
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$URL/api/contacts")" = 401
+          echo "### Deployed \`$SHA\` to $URL" >> "$GITHUB_STEP_SUMMARY"

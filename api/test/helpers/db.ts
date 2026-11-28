@@ -12,10 +12,8 @@ const silent = { info: () => {} };
  * prove them.
  */
 export async function createTestDb(): Promise<Mongo & { drop(): Promise<void> }> {
-  const base = process.env.MONGO_TEST_URL ?? 'mongodb://localhost:27017';
-  const url = new URL(base);
-  url.pathname = `/contacts_test_${randomUUID().slice(0, 8)}`;
-  const mongo = await connectMongo(url.toString());
+  const url = process.env.MONGO_TEST_URL ?? 'mongodb://localhost:27017';
+  const mongo = await connectMongo(url, `contacts_test_${randomUUID().slice(0, 8)}`);
   await runMigrations(mongo.db, silent);
   return {
     ...mongo,
