@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { MongoServerError, type Collection, type Db, type Filter, type Sort } from 'mongodb';
 import type { ContactSortField, SortOrder } from '@contacts/shared';
 import {
+  buildContactDoc,
   toContact,
   writableFields,
   searchKey,
@@ -99,19 +100,16 @@ export class ContactsRepository {
 
   async create(input: ContactInput): Promise<Contact> {
     const now = new Date();
-    const { phone, ...fields } = writableFields(input);
-    const doc: ContactDoc = {
-      _id: randomUUID(),
-      ...fields,
-      ...(phone !== undefined && { phone }),
+    const doc = buildContactDoc(input, {
+      id: randomUUID(),
       version: 1,
       createdAt: now,
       updatedAt: now,
-    };
+    });
     try {
       await this.col.insertOne(doc);
     } catch (err) {
-      if (isDuplicateEmail(err)) throw new DuplicateEmailError(fields.email);
+      if (isDuplicateEmail(err)) throw new DuplicateEmailError(doc.email);
       throw err;
     }
     return toContact(doc);

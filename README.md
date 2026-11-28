@@ -35,6 +35,9 @@ Fastify REST API and MongoDB storage, all written in TypeScript.
 │   │       ├── contact.model.ts       # storage document, domain type, normalization
 │   │       ├── contacts.repository.ts # all contact queries and writes
 │   │       └── errors.ts              # DuplicateEmail / NotFound / VersionConflict
+│   ├── scripts/            # dev-only tooling, not in the production build
+│   │   ├── seed.ts         # seed CLI (npm run db:seed)
+│   │   └── seed-data.ts    # deterministic fake-contact generator (faker)
 │   └── test/               # Vitest integration tests against real MongoDB
 ├── web/                    # @contacts/web: React SPA (Vite)
 ├── docker-compose.yml      # local MongoDB 7
@@ -58,6 +61,8 @@ The root `dev`, `build`, `typecheck` and `test` scripts build `shared` first.
 npm install
 cp api/.env.example api/.env   # optional; the defaults match docker-compose
 npm run db:up                  # start MongoDB in Docker
+npm run db:migrate             # create collection + indexes (dev also does this on start)
+npm run db:seed -- --reset     # optional: 200 fake contacts
 npm run dev                    # build shared, migrate, then shared (watch) + API :3000 + UI :5173
 ```
 
@@ -75,6 +80,7 @@ Open http://localhost:5173. The placeholder page shows whether it can reach the 
 | `npm test`             | Runs every package's tests (needs MongoDB running, see [Testing](#testing))  |
 | `npm run db:up / down` | Start or stop the local MongoDB container                                    |
 | `npm run db:migrate`   | Apply pending migrations to `MONGO_URL`                                      |
+| `npm run db:seed`      | Insert fake contacts. See [Seed data](#seed-data)                            |
 
 ### Configuration
 
@@ -196,6 +202,37 @@ They are created by migration `001-contacts-collection`.
   retries after a crash are then safe without a distributed lock. Tests run each migration twice.
 - **Applied migrations are never edited.** Changes always go in a new numbered file.
 
+### Seed data
+
+```bash
+npm run db:migrate
+npm run db:seed -- --count 500 --seed 42 --reset
+```
+
+| Flag      | Default | Meaning                                                                           |
+| --------- | ------- | --------------------------------------------------------------------------------- |
+| `--count` | `200`   | Number of contacts to generate (1 to 1,000,000)                                   |
+| `--seed`  | `42`    | Faker seed. The same seed gives the same people, emails and tags                  |
+| `--reset` | off     | Delete all contacts first. Without it, rows are added, and duplicates are skipped |
+
+- **Generated with [@faker-js/faker](https://fakerjs.dev)**, mixing English, German, Spanish and
+  French names, so roughly 1 in 4 names has an accent (José, Müller, Álvarez). That exercises
+  accent-insensitive search and sort.
+- **The data has deliberate variety:**
+  - about 30% of contacts have no phone, and about 25% have no tags
+  - timestamps are spread over the past year
+  - about 60% of contacts look edited (`updatedAt` > `createdAt`, `version` 2–6)
+  - three identical "Alex Morgan" and two identical "Sam Lee" contacts show the `_id`
+    tie-breaker at work
+- **Rows go through the same `buildContactDoc()` normalization as API writes** and through the
+  collection validator, so seed data is never shaped differently from real data. Emails get a
+  per-row suffix (`name.123@domain`) to guarantee uniqueness.
+- **Inserts are batched** (`insertMany`, 1,000 per batch, `ordered: false`). 10,000 contacts take
+  about 0.4s locally, so the script doubles as a realistic data set for checking query speed.
+- **Guards:** it refuses to run when `NODE_ENV=production` or when migrations are pending.
+- **Determinism:** the same `--seed` repeats the people, but timestamps are relative to "now",
+  so they shift between days. Tests pass a fixed `refDate`.
+
 ## Testing
 
 ```bash
@@ -208,7 +245,7 @@ are isolated and can run in parallel. A real engine is used on purpose: uniquene
 validator behaviour and query plans are exactly what these tests check, and an in-memory fake
 wouldn't prove them.
 
-Current coverage (37 tests):
+Current coverage (44 tests):
 
 - migrations: idempotent, expected indexes, validator rejects malformed docs
 - repository: input normalization, case-insensitive email uniqueness, concurrent duplicate
@@ -216,6 +253,8 @@ Current coverage (37 tests):
   NotFound vs Conflict
 - list: deterministic sort including exact-name ties, gap-free pagination, prefix and
   accent-insensitive search, regex escaping, index usage via `explain()`
+- seed: deterministic output, every generated row valid, unique emails, planted ties, batched
+  insert, duplicate skip on re-run, reset
 
 ## Design decisions and trade-offs
 

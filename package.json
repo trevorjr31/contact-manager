@@ -20,7 +20,8 @@
     "test": "npm run build -w @contacts/shared && npm run test --workspaces --if-present",
     "db:up": "docker compose up -d mongo",
     "db:down": "docker compose down",
-    "db:migrate": "npm run migrate -w @contacts/api"
+    "db:migrate": "npm run migrate -w @contacts/api",
+    "db:seed": "npm run seed -w @contacts/api --"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
