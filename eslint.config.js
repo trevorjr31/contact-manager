@@ -43,6 +43,28 @@ export default tseslint.config(
     rules: {
       ...reactHooks.configs.recommended.rules,
       'react-refresh/only-export-components': ['warn', { allowConstantExport: true }],
+      // XSS guard: data must never be inserted as HTML. React escapes everything it renders; these
+      // are the escape hatches that bypass it. See web/test/xss.test.tsx and e2e/security.spec.ts.
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "JSXAttribute[name.name='dangerouslySetInnerHTML']",
+          message: 'Raw HTML bypasses React escaping (XSS risk). Render text instead.',
+        },
+        {
+          selector:
+            'AssignmentExpression > MemberExpression[property.name=/^(innerHTML|outerHTML)$/]',
+          message: 'Assigning innerHTML/outerHTML is an XSS risk. Use textContent or React.',
+        },
+        {
+          selector: 'CallExpression[callee.property.name=/^(insertAdjacentHTML|write|writeln)$/]',
+          message: 'Inserting HTML strings is an XSS risk.',
+        },
+        {
+          selector: "CallExpression[callee.name='eval'], NewExpression[callee.name='Function']",
+          message: 'eval/new Function are blocked by the CSP and are an injection risk.',
+        },
+      ],
     },
   },
   {

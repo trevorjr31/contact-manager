@@ -141,22 +141,22 @@ The production image is a separate profile (`--profile app`, on :8080). See
 <details>
 <summary><strong>Scripts (run from the repo root)</strong></summary>
 
-| Script                    | What it does                                                                                      |
-| ------------------------- | ------------------------------------------------------------------------------------------------- |
-| `npm run dev`             | Builds `shared`, runs migrations, then runs all three packages in watch mode                      |
-| `npm run build`           | Production build of every package                                                                 |
-| `npm run typecheck`       | `tsc --noEmit` in every package                                                                   |
-| `npm run lint`            | ESLint across the repo                                                                            |
-| `npm run format`          | Prettier write (`format:check` for CI)                                                            |
-| `npm test`                | API + web unit/integration tests (API tests need MongoDB, see [Testing](#testing))                |
-| `npm run test:e2e`        | Playwright end-to-end and accessibility tests against the real stack                              |
-| `npm run db:up / down`    | Start or stop the local MongoDB container                                                         |
+| Script                    | What it does                                                                        |
+| ------------------------- | ----------------------------------------------------------------------------------- |
+| `npm run dev`             | Builds `shared`, runs migrations, then runs all three packages in watch mode        |
+| `npm run build`           | Production build of every package                                                   |
+| `npm run typecheck`       | `tsc --noEmit` in every package                                                     |
+| `npm run lint`            | ESLint across the repo                                                              |
+| `npm run format`          | Prettier write (`format:check` for CI)                                              |
+| `npm test`                | API + web unit/integration tests (API tests need MongoDB, see [Testing](#testing))  |
+| `npm run test:e2e`        | Playwright end-to-end and accessibility tests against the real stack                |
+| `npm run db:up / down`    | Start or stop the local MongoDB container                                           |
 | `npm run docker:dev`      | MongoDB + API + client in containers with live reload ([details](#getting-started)) |
-| `npm run docker:dev:down` | Stop and remove the dev containers (data volumes are kept)                                        |
-| `npm run load:smoke` …    | k6 load tests against the production image. See [Load testing](#load-testing)                     |
-| `npm run db:migrate`      | Apply pending migrations to `MONGO_URL`                                                           |
-| `npm run db:seed`         | Insert fake contacts. See [Seed data](#data-layer)                                                 |
-| `npm run openapi`         | Regenerate `api/openapi.json` (`-- --check` fails if it's out of date)                            |
+| `npm run docker:dev:down` | Stop and remove the dev containers (data volumes are kept)                          |
+| `npm run load:smoke` …    | k6 load tests against the production image. See [Load testing](#load-testing)       |
+| `npm run db:migrate`      | Apply pending migrations to `MONGO_URL`                                             |
+| `npm run db:seed`         | Insert fake contacts. See [Seed data](#data-layer)                                  |
+| `npm run openapi`         | Regenerate `api/openapi.json` (`-- --check` fails if it's out of date)              |
 
 </details>
 
@@ -593,9 +593,23 @@ Each layer tests what it's best placed to catch:
 
 | Layer                      | Tool                                  | Tests | Runs against                                                        |
 | -------------------------- | ------------------------------------- | ----- | ------------------------------------------------------------------- |
-| API integration            | Vitest + `app.inject()`               | 122   | Real MongoDB (a throwaway database per test file)                   |
-| Web unit + integration     | Vitest + Testing Library + MSW, jsdom | 49    | The whole app (real routes and pages) against an in-memory fake API |
-| End-to-end + accessibility | Playwright + axe-core                 | 12    | API + MongoDB + the production UI build, in Chromium                |
+| API integration            | Vitest + `app.inject()`               | 161   | Real MongoDB (a throwaway database per test file)                   |
+| Web unit + integration     | Vitest + Testing Library + MSW, jsdom | 53    | The whole app (real routes and pages) against an in-memory fake API |
+| End-to-end + accessibility | Playwright + axe-core                 | 13    | API + MongoDB + the production UI build, in Chromium                |
+
+**Security tests** (in all three layers, so a change that weakens a protection fails CI):
+
+- **NoSQL operator injection** (`api/test/security.test.ts`): login bypasses like
+  `{"email":{"$ne":null}}`, operator values on create and update, `$where` fields, objects in the
+  query string, operator ids and regex characters in search are all rejected or treated literally.
+- **Stored XSS:** contacts whose fields contain `<img onerror>`, `<script>`, `<svg onload>` and
+  `javascript:` payloads. The API returns them verbatim as JSON with `nosniff` and a strict CSP.
+  The UI renders them as text on the detail page, list, search, edit form and page title
+  (`web/test/xss.test.tsx`). A real Chromium run confirms no script runs and no dialog opens
+  (`e2e/security.spec.ts`). A deliberate `dangerouslySetInnerHTML` makes the web test fail; that
+  was checked.
+- **Lint guard:** ESLint rejects `dangerouslySetInnerHTML`, `innerHTML`/`outerHTML` assignment,
+  `insertAdjacentHTML`, `document.write`, `eval` and `new Function` in the web app.
 
 <details>
 <summary><strong>API integration (<code>api/test</code>)</strong></summary>
