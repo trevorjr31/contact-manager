@@ -373,14 +373,6 @@ Every non-2xx response has the same body:
 | Liveness  | `/api/health`       | the process only            | The orchestrator restarts the instance                                                                                                          |
 | Readiness | `/api/health/ready` | MongoDB `ping` (2s timeout) | `503`. On Cloud Run it's the **startup** probe: a new instance gets no traffic until it passes, and a revision that never passes isn't deployed |
 
-- **Liveness doesn't check the database on purpose.** Otherwise a MongoDB outage would make the
-  orchestrator restart every instance, which wouldn't help.
-- **Readiness turns off by itself during shutdown.** Fastify answers new requests with 503, so
-  traffic drains before the process exits.
-- **Cloud Run has no ongoing readiness probe.** If MongoDB fails after startup, instances stay in
-  service and database requests return 5xx until it recovers. On Kubernetes the same endpoint
-  would take the instance out of the load balancer instead.
-
 <details>
 <summary><strong>Logging</strong></summary>
 
