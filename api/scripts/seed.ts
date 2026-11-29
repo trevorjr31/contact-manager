@@ -15,12 +15,15 @@ const { values } = parseArgs({
     count: { type: 'string', default: '200' },
     seed: { type: 'string', default: '42' },
     reset: { type: 'boolean', default: false },
+    // Contacts only, no demo login. Use against any shared or production database: the demo
+    // password is published in api/.env.example.
+    'skip-demo-user': { type: 'boolean', default: false },
     help: { type: 'boolean', short: 'h', default: false },
   },
 });
 
 if (values.help) {
-  console.log('Usage: npm run db:seed -- [--count 200] [--seed 42] [--reset]');
+  console.log('Usage: npm run db:seed -- [--count 200] [--seed 42] [--reset] [--skip-demo-user]');
   process.exit(0);
 }
 
@@ -52,8 +55,15 @@ try {
   } else {
     const started = Date.now();
     const result = await seedContacts(db, { count, seed, reset: values.reset });
-    const user = await seedDemoUser(db);
-    log.info({ email: user.email }, 'demo user ready (password: see README / SEED_USER_PASSWORD)');
+    if (values['skip-demo-user']) {
+      log.info('demo user skipped (--skip-demo-user)');
+    } else {
+      const user = await seedDemoUser(db);
+      log.info(
+        { email: user.email },
+        'demo user ready (password: see README / SEED_USER_PASSWORD)',
+      );
+    }
     log.info(
       { db: db.databaseName, count, seed, ...result, ms: Date.now() - started },
       'seed complete',
