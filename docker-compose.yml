@@ -177,6 +177,14 @@ services:
       BASE_URL: http://load-app:3000
       LOAD_USER_EMAIL: load@example.com
       LOAD_USER_PASSWORD: load-test-password-123
+      # k6's built-in web dashboard: live graphs at http://localhost:5665 while a test runs. Each
+      # load:* script also exports an HTML report (K6_WEB_DASHBOARD_EXPORT) to load/results/.
+      K6_WEB_DASHBOARD: 'true'
+      K6_WEB_DASHBOARD_HOST: 0.0.0.0
+      K6_WEB_DASHBOARD_PORT: '5665'
+    # Published on localhost only. `docker compose run` needs --service-ports to apply it.
+    ports:
+      - '127.0.0.1:5665:5665'
     command: ['run', 'main.js']
     depends_on:
       load-app:

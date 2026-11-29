@@ -18,9 +18,23 @@ npm run load:slow-queries  # MongoDB queries slower than 50 ms during the last r
 npm run load:down          # stop the load stack
 ```
 
-Each run writes a JSON summary to `load/results/` (gitignored). `LOAD_SEED_COUNT` changes the
-data size. Rebuild the image after code changes:
+`LOAD_SEED_COUNT` changes the data size. Rebuild the image after code changes:
 `docker compose --profile load build load-app`.
+
+### Watching a run and reading the results
+
+- **Live dashboard:** while a test runs, open **http://localhost:5665**. It's k6's built-in web
+  dashboard, with request rate, response times, active users and errors updating as the test
+  runs. It's published on localhost only, and appears once seeding finishes and k6 starts.
+- **HTML report** (`load/results/<test>-report.html`, e.g. `stress-report.html`): the same
+  graphs, saved when the run ends. **This is where to read measured peak throughput and when
+  latency changed**, rather than estimating from the totals. Open it in any browser.
+- **JSON summary** (`load/results/<test>.json`): totals and percentiles for the whole run, plus
+  each threshold. In this format, a threshold showing `false` means it was _not_ crossed, i.e. it
+  passed.
+
+Each test type overwrites its own files, so the folder always holds the latest run of each. It's
+gitignored. To keep a run, copy its files somewhere else first.
 
 ## What runs
 
