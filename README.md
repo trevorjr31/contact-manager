@@ -458,13 +458,18 @@ Every non-2xx response has the same body:
 
 - **A contact is one self-contained document.** Tags are a small embedded array, so there are no joins,
   and every read and write touches exactly one document.
-- **Single-document writes are atomic.** Both correctness rules (email uniqueness via a unique index,
-  and optimistic concurrency by matching `{ _id, version }`) are single atomic operations, so no
-  multi-document transactions are needed.
+- **ACID where it matters.** Every write touches one document, and MongoDB applies a
+  single-document write atomically and in isolation (readers see the old or the new version, never
+  half). Both correctness rules are single atomic operations: email uniqueness through a unique
+  index, and optimistic concurrency by matching `{ _id, version }`. Durability comes from the
+  journal, flushed every 100 ms by default, so a hard crash can lose the last fraction of a second
+  of acknowledged writes (`j: true` would close that, at some write cost). No multi-document transactions are needed.
 - **The schema is still enforced:** the API validates business rules, and a `$jsonSchema` validator on
   the collection catches malformed writes from bugs or manual edits.
-- **Trade-off:** Postgres would fit equally well, and would win if contacts gained relationships
-  (companies, shared address books) or reporting needs. Neither is in the brief.
+- **Trade-off:** Postgres would fit equally well, with ACID transactions across rows and tables
+  out of the box (MongoDB's multi-document transactions need a replica set). It would win if
+  contacts gained relationships (companies, shared address books), writes that must change several
+  records together, or reporting needs. None of those are in the brief.
 
 <details>
 <summary><strong>Document shape</strong></summary>
@@ -499,18 +504,16 @@ They are created by migration `001-contacts-collection`.
 | `createdAt_id`          | `{ createdAt, _id }`                 | `sort=createdAt`                                    |
 | `updatedAt_id`          | `{ updatedAt, _id }`                 | `sort=updatedAt`                                    |
 
-- **Deterministic sorting.** Every sort ends with a unique key (`_id`, or `emailKey`, which is
-  unique on its own), so the order is fully determined and pages never repeat or skip rows. A
-  descending sort reads the same index in reverse. Tests use `explain()` to confirm every sort is
-  served by an index with no in-memory `SORT` stage.
-- **Search.** Each word of `q` must be a prefix of the first name, last name or email, so
-  "jo sm" finds "John Smith". The patterns are anchored, case-sensitive regexes run against the
-  pre-folded `*Key` fields, so each `$or` branch is an index range scan. Regex metacharacters in
-  `q` are escaped, and at most 5 words are used.
-  - _Not chosen:_ a MongoDB `$text` index. It matches whole words only (no "as you type"
-    prefixes) and can't be combined with arbitrary sorts.
-  - _Not chosen:_ unanchored `/foo/i` regexes, which scan the whole collection.
-  - Substring and fuzzy search would need Atlas Search or a search engine. That's out of scope.
+- **Deterministic sorting.** Every sort ends with a unique key (`_id`, or the unique
+  `emailKey`), so ties like two identical names always come back in the same order and pages
+  don't repeat or skip rows. Descending sorts read the same index backwards. Tests use `explain()`
+  to check that no sort falls back to sorting in memory.
+- **Search.** Each word of `q` must be the start of the first name, last name or email ("jo sm"
+  finds "John Smith"). Words are matched as escaped, anchored prefixes on the normalized `*Key`
+  fields, so each one is an index range scan. At most 5 words are used.
+  - _Not chosen:_ `$text` (whole words only, no as-you-type prefixes) and unanchored `/foo/i`
+    regexes (full collection scan). Substring or fuzzy search would need Atlas Search or a search
+    engine.
 - **Not indexed:** `tags` and `phone`. The brief doesn't search or filter on them, and every index
   slows down writes.
 
