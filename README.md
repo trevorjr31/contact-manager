@@ -196,7 +196,6 @@ Accounts are provisioned, with no sign-up.
   real accounts with `npm run user:create -- --email you@example.com --name "Your Name"`, pointed
   at the production database through the SSH tunnel.
 
-
 | Endpoint                | Body / response                                                                               |
 | ----------------------- | --------------------------------------------------------------------------------------------- |
 | `POST /api/auth/login`  | `{ email, password }`, returns `{ user: { id, email, name }, expiresAt }` and sets the cookie |
@@ -222,7 +221,7 @@ Accounts are provisioned, with no sign-up.
 
 **Login hardening**
 
-- **Passwords are hashed with scrypt** from Node's standard library. 
+- **Passwords are hashed with scrypt** from Node's standard library.
 - **Rate limited:** `LOGIN_RATE_LIMIT_PER_MINUTE` (default 10) attempts per IP per minute, then
   `429` with `Retry-After`.
 
@@ -410,7 +409,6 @@ Every non-2xx response has the same body:
   column, with no horizontal scrolling at 375px.
 - **Privacy.** The session token is never visible to JavaScript (httpOnly cookie). Sign out clears
   every cached query.
-
 
 ## Data layer
 
