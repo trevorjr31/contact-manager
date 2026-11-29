@@ -23,6 +23,11 @@ export default tseslint.config(
     languageOptions: { globals: globals.node },
   },
   {
+    // Helper scripts in load/ that run with Node (analysis, stats sampling).
+    files: ['load/**/*.mjs'],
+    languageOptions: { globals: globals.node },
+  },
+  {
     // k6 scripts run in k6's own JS runtime, and slow-queries.js in mongosh. Declare their globals.
     files: ['load/**/*.js'],
     languageOptions: {

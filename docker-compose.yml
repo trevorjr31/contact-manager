@@ -36,6 +36,9 @@ x-dev-node: &dev-node
 services:
   mongo:
     image: mongo:7.0
+    # Closer to production's small MongoDB VM, so load tests don't get an 8-core database for
+    # free. Plenty for development.
+    cpus: 1.0
     ports:
       - '27017:27017'
     volumes:
