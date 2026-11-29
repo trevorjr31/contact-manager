@@ -19,8 +19,8 @@ services:
       APP_USER: ${APP_USER:-contacts_app}
       APP_PASSWORD: ${APP_PASSWORD:?Set APP_PASSWORD in .env}
     ports:
-      # Published on the VM's PRIVATE address only, never 0.0.0.0. The VPC firewall then decides
-      # who can reach it (Cloud Run's subnet only).
+      # Published on the VM's PRIVATE address only, never 0.0.0.0. The VPC firewall decides who
+      # can reach it: on the default network, anything inside the VPC, and nothing from outside.
       - '${MONGO_BIND_IP:?Set MONGO_BIND_IP to the VM private IP in .env}:${MONGO_HOST_PORT:-27017}:27017'
     volumes:
       - mongo-data:/data/db

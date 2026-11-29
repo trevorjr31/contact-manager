@@ -3,78 +3,72 @@
 k6 load tests and their results. Back to the [README](../README.md).
 
 [k6](https://k6.io) scripts in [`load/`](../load/) run against **the production image**, limited to
-the size of one Cloud Run instance (**1 vCPU, 512 MiB**), with its own `contacts_load` database.
-That database is reset and seeded with **100,000 contacts** on every run (fixed seed, so runs are
-comparable). Everything runs in Docker; nothing needs installing.
+the size of one Cloud Run instance (**1 vCPU, 512 MiB**), with MongoDB also limited to 1 vCPU and
+its own `contacts_load` database. That database is reset and seeded with **100,000 contacts** on
+every run (fixed seed, so runs are comparable; `LOAD_SEED_COUNT` changes the size). Everything runs
+in Docker; nothing needs installing.
 
-```bash
-npm run load:smoke         # 1+1 users, 30s: quick sanity check
-npm run load:test          # ramp to 40 browsing + 10 editing users, hold 3 min
-npm run load:stress        # keep ramping to 200 + 50 users, to find where targets break
-npm run load:soak          # 30 + 5 users for 30 min (SOAK_DURATION=…), to catch leaks or drift
-npm run load:contention    # 30 users saving the same contact at once
-npm run load:login         # 5 logins/s (-e RATE=… to find the ceiling)
-npm run load:capacity      # raise the request rate until targets fail: measures maximum throughput
-npm run load:analyze       # per-10s table of the last capacity run, and the measured capacity
-npm run load:stats         # (second terminal) record app/MongoDB CPU and memory during a run
-npm run load:slow-queries  # MongoDB queries slower than 50 ms during the last run
-npm run load:down          # stop the load stack
-```
+## Tests
 
-`LOAD_SEED_COUNT` changes the data size. Rebuild the image after code changes:
-`docker compose --profile load build load-app`.
+| Test type  | Command                   | Description                                                                                            |
+| ---------- | ------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Smoke      | `npm run load:smoke`      | 1 browsing + 1 editing user for 30 s. A quick check that everything works                              |
+| Load       | `npm run load:test`       | Ramps to 40 browsing + 10 editing users and holds for 3 min. Do we meet the targets at normal traffic? |
+| Stress     | `npm run load:stress`     | Keeps ramping to 200 + 50 users. How does it behave well past normal traffic?                          |
+| Soak       | `npm run load:soak`       | 30 + 5 users for 30 min (`SOAK_DURATION=…`). Catches leaks and slow drift                              |
+| Contention | `npm run load:contention` | 30 users saving the same contact at once. Proves no update is ever lost                                |
+| Login      | `npm run load:login`      | 5 sign-ins per second (`-e RATE=…`). How many logins one instance can absorb                           |
+| Capacity   | `npm run load:capacity`   | Raises the request rate until p95 > 500 ms or errors > 1%, then stops. The maximum throughput          |
 
-### Watching a run and reading the results
+| Helper                                         | What it does                                                            |
+| ---------------------------------------------- | ----------------------------------------------------------------------- |
+| `npm run load:analyze`                         | Per-10-second table of the last capacity run, and the measured capacity |
+| `npm run load:stats`                           | Run in a second terminal: records app and MongoDB CPU and memory        |
+| `npm run load:slow-queries`                    | MongoDB queries slower than 50 ms during the last run                   |
+| `npm run load:down`                            | Stops the load-test containers                                          |
+| `docker compose --profile load build load-app` | Rebuilds the image after code changes                                   |
+
+## Watching a run and reading the results
 
 - **Live dashboard:** while a test runs, open **http://localhost:5665**. It's k6's built-in web
   dashboard, with request rate, response times, active users and errors updating as the test
   runs. It's published on localhost only, and appears once seeding finishes and k6 starts.
-- **HTML report** (`load/results/<test>-report.html`, e.g. `stress-report.html`): the same
-  graphs, saved when the run ends. **This is where to read measured peak throughput and when
-  latency changed**, rather than estimating from the totals. Open it in any browser.
+
+  ![The k6 live dashboard during the capacity run with MongoDB at 1 vCPU](images/capacity-dashboard.png)
+
+- **HTML report** (`load/results/<test>-report.html`): the same graphs, saved when the run ends.
+  **This is where to read peak throughput and when latency changed**, rather than estimating from
+  the totals. Open it in any browser.
+
+  ![The exported HTML report of the same run](images/capacity-report.png)
+
+  Both screenshots are from the capacity run with MongoDB at 1 vCPU: the request rate (green)
+  climbs to about 50/s, and p95 (blue) shoots past 500 ms at the end, which stops the run.
+
 - **JSON summary** (`load/results/<test>.json`): totals and percentiles for the whole run, plus
-  each threshold. In this format, a threshold showing `false` means it was _not_ crossed, i.e. it
-  passed.
+  each threshold. Its `rate` is the **average over the whole run** (23/s for the run above), not
+  the peak. A threshold showing `false` means it was _not_ crossed, i.e. it passed.
 
 Each test type overwrites its own files, so the folder always holds the latest run of each. It's
 gitignored. To keep a run, copy its files somewhere else first.
 
-## Capacity test (finding the maximum)
-
-`load:capacity` ([`load/capacity.js`](../load/capacity.js)) answers **"what's the most this
-setup can serve?"**, which the other tests can't.
-
-- **It drives a request rate, not a number of users** (k6's `ramping-arrival-rate`, an open
-  model). Requests arrive on schedule whether or not the server keeps up, so once it saturates,
-  a queue builds and latency climbs. With fixed users (load and stress), a struggling server gets
-  fewer requests, because each user waits, and that hides the limit.
-- **The rate doubles each step:** 10 → 25 → 50 → 100 → 200 → 400 → 800 → 1,600 req/s, 1 minute
-  each. `MAX_RATE`, `STEP` and `MAX_VUS` change the shape.
-- **One request per iteration,** from a read-only mix: 50% list pages (sorts and pages, mostly
-  near the start, sometimes deep), 30% prefix searches, 20% opening a contact. There's no think
-  time. Being read-only makes it safe against production.
-- **It stops itself at the limit:** p95 over **500 ms** or errors over **1%** abort the run,
-  checked continuously after a 20-second warm-up.
-
-**Reading the result:**
-
-1. `npm run load:analyze` reads `load/results/capacity.csv` (every request, with timestamps) and
-   prints a per-10-second table: request rate, p50, p95, p99 and errors. **Capacity is the
-   highest rate in a window that still met both targets.** It also names the first window that
-   didn't.
-2. `load/results/capacity-report.html` shows the same run as graphs.
-3. If `load:stats` was running, `load/results/stats.csv` and its peak line show what ran out
-   first. The app and MongoDB are each capped at 1 vCPU, so whichever sits near 100% is the
-   limit.
-
 ## What runs
 
-| Script          | Traffic                                                                                                                                                                                                                                                      | Checks                                                                                                          |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| `main.js`       | **Browse (~80%):** a list page (80% within the first 10 pages, 20% anywhere up to the last), a prefix search with real seeded names, then open a contact, with think time. **Edit (~20%):** create → update with `If-Match` → delete, leaving no data behind | status of every step                                                                                            |
-| `contention.js` | Every user GETs and PUTs the same contact in a tight loop                                                                                                                                                                                                    | **Every successful save moves the version up by exactly 1** (no lost updates). Every losing race is a clean 412 |
-| `login.js`      | A steady arrival rate of sign-ins (each runs a scrypt hash)                                                                                                                                                                                                  | p95 < 500 ms, and no requests dropped                                                                           |
+| Script          | Used by                   | Traffic                                                                                                                                                                                                                                                                              | Checks                                                                                                          |
+| --------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `main.js`       | smoke, load, stress, soak | A fixed number of users with think time. **Browse (~80%):** a list page (80% within the first 10 pages, 20% anywhere up to the last), a prefix search with real seeded names, then open a contact. **Edit (~20%):** create → update with `If-Match` → delete, leaving no data behind | The targets below                                                                                               |
+| `contention.js` | contention                | Every user GETs and PUTs the same contact in a tight loop                                                                                                                                                                                                                            | **Every successful save moves the version up by exactly 1** (no lost updates). Every losing race is a clean 412 |
+| `login.js`      | login                     | A steady arrival rate of sign-ins (each runs a scrypt hash)                                                                                                                                                                                                                          | p95 < 500 ms, and no requests dropped                                                                           |
+| `capacity.js`   | capacity                  | A **request rate**, not a number of users: 10 → 25 → 50 → … → 1,600 req/s, doubling each minute (`MAX_RATE`, `STEP`, `MAX_VUS`). One request per iteration from a read-only mix: 50% list pages, 30% searches, 20% opening a contact. No think time                                  | p95 < 500 ms and errors < 1%, checked continuously after 20 s. **Crossing either stops the run**                |
 
+- **Why capacity uses a rate:** with fixed users, a struggling server gets fewer requests,
+  because each user waits for its response, and that hides the limit. With a fixed rate,
+  requests keep arriving on schedule, so once the server saturates a queue builds and latency
+  climbs.
+- **Reading a capacity run:** `npm run load:analyze` reads `load/results/capacity.csv` and prints
+  request rate, p50, p95, p99 and errors per 10 seconds. **Capacity is the highest rate in a
+  window that still met both targets.** If `load:stats` was running, `load/results/stats.csv`
+  shows which container sat near 100% of its vCPU.
 - **Auth:** k6 signs in once in `setup()` and shares the session across all users. Otherwise
   the per-IP login limit would stop the test, since every request comes from one IP.
 - **Login limit:** the load-test app raises that limit; the limiter itself is covered by the
@@ -82,7 +76,7 @@ setup can serve?"**, which the other tests can't.
 - **Expected errors:** 409s and 412s are correct responses, so they aren't counted as failures,
   and neither is a 404 when opening a contact that an editing user just deleted.
 
-**Targets** (k6 thresholds; the run fails if any is missed):
+**Targets for `main.js`** (k6 thresholds; the run fails if any is missed):
 
 - unexpected errors < 1%; checks > 99%
 - p95: list and search < 200 ms, contact detail < 100 ms, writes < 300 ms
@@ -90,7 +84,8 @@ setup can serve?"**, which the other tests can't.
 
 ## Results (laptop, Docker Desktop, 100k contacts, app limited to 1 vCPU)
 
-MongoDB was uncapped for every run except the second capacity run below.
+MongoDB wasn't capped yet for these runs, except the second capacity run. It's now capped at
+1 vCPU by default.
 
 | Run                               | Result                                                                                                                             |
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
@@ -140,9 +135,10 @@ MongoDB was uncapped for every run except the second capacity run below.
 
 **Known limits it measured** (from `load:slow-queries`)
 
-- **Deep offset pages are the slowest requests:** `skip=97500` takes about 500 ms, because MongoDB
-  walks the skipped index entries. They're rare in real use (the UI pages step by step), but
-  they're the p99 tail. **Keyset pagination** would make every page O(page size), using the
+- **Deep offset pages are the slowest requests:** `skip=97500` takes about 500 ms with MongoDB on
+  8 cores, and 6–9 s when it's queued on 1 vCPU, because MongoDB walks the skipped index entries.
+  They're rare in real use (the UI pages step by step), but they're the p99 tail and set the
+  capacity of a small database. **Keyset pagination** would make every page O(page size), using the
   indexes that already exist.
 - **Very broad search prefixes** (`ma`, `jo`) merge three index scans and sort the matches,
   taking up to about 400 ms on large result sets. Possible fixes: a minimum query length of 2–3
@@ -162,9 +158,11 @@ numbers come from a deployed staging service, with k6 on another machine:
 ```bash
 docker run --rm -v ./load:/load -w /load \
   -e BASE_URL=https://contacts-staging-xxxx.a.run.app \
-  -e LOAD_USER_EMAIL=… -e LOAD_USER_PASSWORD=… \
+  -e LOAD_USER_EMAIL -e LOAD_USER_PASSWORD \
   grafana/k6:1.4.0 run -e PROFILE=load main.js
 ```
 
-Cap Cloud Run's `--max-instances` first (the test then also measures autoscaling), use a
-dedicated staging database and login, and never point it at production.
+`-e NAME` with no value passes the variable from your shell, so the password isn't typed on the
+command line. Cap Cloud Run's `--max-instances` first (the test then also measures autoscaling),
+use a dedicated staging database and login, and never point it at production. There's no staging
+environment yet.

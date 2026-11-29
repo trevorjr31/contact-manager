@@ -27,11 +27,6 @@ JWT_SECRET=$(openssl rand -base64 48) docker compose --profile app up --build
 `npm run db:up` still starts only MongoDB; the `app` and `migrate` services sit behind the
 `app` profile.
 
-_A bug the smoke test caught:_ the API needs `ajv@8`, but the root hoists ESLint's `ajv@6`, so
-npm puts `ajv@8` in `api/node_modules`. The first image copied only the root `node_modules`, and
-crashed on startup. The image now copies the workspace-level folders as well, and CI's Docker
-job would catch a regression.
-
 ## CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml))
 
 | Job      | What it runs                                                                                                                                                                                                                   |
@@ -196,14 +191,21 @@ Then set these **GitHub repository variables**. None of them are secret.
 
 ### Reaching MongoDB
 
-- **Public endpoint with TLS** (e.g. a hosted cluster): Cloud Run's egress IPs aren't fixed, so
-  an IP allowlist would need `0.0.0.0/0`. Prefer a static egress IP: set
-  `CLOUD_RUN_VPC_NETWORK`/`CLOUD_RUN_VPC_SUBNET` (Direct VPC egress) and add Cloud NAT with a
-  reserved IP. Then allowlist only that IP.
-- **Private networking** (VPC peering or Private Service Connect): the same VPC variables, with
-  no public exposure at all.
-- **Self-hosted on a VM in the same region:** private IP plus `private-ranges-only` egress.
-  Free, and never exposed to the internet. See below.
+Three ways to connect, from most to least exposed. **Production uses the third.**
+
+- **A public endpoint with TLS** (e.g. a hosted cluster): Cloud Run's outbound IPs aren't fixed,
+  so an IP allowlist would need `0.0.0.0/0`. For a fixed IP, set `CLOUD_RUN_VPC_NETWORK` /
+  `CLOUD_RUN_VPC_SUBNET` (Direct VPC egress) **and `CLOUD_RUN_VPC_EGRESS=all-traffic`**, then add
+  Cloud NAT with a reserved IP and allowlist only that. With the default `private-ranges-only`,
+  traffic to a public address skips the VPC, and NAT, entirely.
+- **Private networking to a hosted cluster** (VPC peering or Private Service Connect): the
+  database gets a private address in your VPC. The same VPC variables, default egress, and no
+  public exposure at all.
+- **Self-hosted on a VM in the same region:** Cloud Run reaches the VM's private IP
+  (`10.128.0.x`) through Direct VPC egress with `private-ranges-only`. The VM also has a public
+  IP, but only for outbound traffic (package updates, image pulls, backups). No firewall rule
+  lets the internet reach port 27017, so MongoDB is reachable only from inside the VPC. Free.
+  See below.
 - **The app's Mongo user** needs `readWrite` plus `dbAdmin` on the contacts database only.
   `dbAdmin` is there because migrations create indexes and update collection validators
   (`collMod`), which `readWrite` alone doesn't allow. It has no access to other databases, and
@@ -376,7 +378,8 @@ Then in Compass, connect to
 - `backup.sh` produces an archive
 - the production image connects as the app user, reports ready, and never logs the password
 
-The GCP steps above (VM, firewall, Direct VPC egress) haven't been run here.
+The GCP steps above (VM, firewall, Direct VPC egress) were then run against the live project, and
+checked by the security checklist below.
 
 ### Security checklist (production)
 
