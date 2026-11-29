@@ -7,9 +7,6 @@ OpenAPI contract, three layers of tests, load tests, and a CI/CD pipeline to Goo
 **Live:** https://contacts.trevorharvey.com · **Docs:** [Deployment](docs/DEPLOYMENT.md) ·
 [Load testing](docs/LOAD-TESTING.md) · [OpenAPI spec](api/openapi.json)
 
-**Quick start** (only Docker needed): `docker compose --profile dev up`, then open
-http://localhost:5173 and sign in with the demo login from `api/.env.example`.
-
 ## Tech stack
 
 | Layer    | Choice                                          | Why                                                                                                                                                                       |
@@ -116,7 +113,7 @@ Open http://localhost:5173 and sign in with the demo login from `api/.env.exampl
 (`SEED_USER_EMAIL` / `SEED_USER_PASSWORD`).
 
 <details>
-<summary><strong>Run in Docker (no local Node.js)</strong></summary>
+<summary><strong>Run in Docker</strong></summary>
 
 The same development setup, entirely in containers: MongoDB, the **API** and the **web client**,
 each in its own container. Your checkout is mounted into them, so edits reload live.
@@ -356,15 +353,13 @@ Every non-2xx response has the same body:
 
 - `Cache-Control: no-store` on every response, because contacts are personal data.
 - The request body limit is 16 KB.
-- The request timeout is 30s (slow-loris protection).
+- The request timeout is 30s (slow-loris/DDoS protection).
 - **Security headers (helmet) on every response:**
   - a strict Content-Security-Policy: same-origin only, no inline scripts, `frame-ancestors
 'none'`, `object-src 'none'`
   - `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`
   - HSTS in production
 
-  The production build was checked in a real browser with no CSP violations. The Swagger UI
-  keeps its own CSP.
 
 </details>
 
@@ -524,11 +519,6 @@ They are created by migration `001-contacts-collection`.
 | Delete    | one `deleteOne({ _id[, version] })`                                                                         | Same matching as update when a version is given.                                                                                                                                          |
 | List      | `find` and the count run in parallel (`estimatedDocumentCount` without a search, `countDocuments` with one) | Two separate reads, so `total` can be briefly inconsistent with `items` while writes land. The unfiltered count comes from collection metadata (O(1)); see [Load testing](#load-testing). |
 
-- No operation spans more than one document, so no multi-document transactions are used. That
-  also means the local MongoDB can run as a standalone server (transactions would need a replica
-  set).
-- The read after a failed conditional write is not atomic with the write. If the document is
-  deleted in between, the caller gets "not found", which is still a correct answer.
 
 <details>
 <summary><strong>Migrations</strong></summary>
@@ -560,19 +550,14 @@ npm run db:seed -- --count 500 --seed 42 --reset
 | `--reset` | off     | Delete all contacts first. Without it, rows are added, and duplicates are skipped |
 
 - **Generated with [@faker-js/faker](https://fakerjs.dev)**, mixing English, German, Spanish and
-  French names, so roughly 1 in 4 names has an accent (José, Müller, Álvarez). That exercises
-  accent-insensitive search and sort.
+  French names.
 - **The data has deliberate variety:**
   - about 30% of contacts have no phone, and about 25% have no tags
   - timestamps are spread over the past year
   - about 60% of contacts look edited (`updatedAt` > `createdAt`, `version` 2–6)
-  - three identical "Alex Morgan" and two identical "Sam Lee" contacts show the `_id`
-    tie-breaker at work
-- **Rows go through the same `buildContactDoc()` normalization as API writes** and through the
-  collection validator, so seed data is never shaped differently from real data. Emails get a
+  - three identical "Alex Morgan" and two identical "Sam Lee" contacts
+- **Rows go through the same `buildContactDoc()` normalization as API writes**. Emails get a
   per-row suffix (`name.123@domain`) to guarantee uniqueness.
-- **Inserts are batched** (`insertMany`, 1,000 per batch, `ordered: false`). 10,000 contacts take
-  about 0.4s locally, so the script doubles as a realistic data set for checking query speed.
 - **Demo user:** every run also creates (or resets the password of) the demo login from
   `SEED_USER_EMAIL` / `SEED_USER_PASSWORD`. `--reset` never deletes users.
 - **Guards:** it refuses to run when `NODE_ENV=production` or when migrations are pending.
@@ -616,8 +601,8 @@ Each layer tests what it's best placed to catch:
 
 The API tests use the real MongoDB from docker-compose. Each test file creates its own
 `contacts_test_<random>` database, migrates it, and drops it afterwards, so tests are isolated
-and can run in parallel. A real engine is used on purpose: uniqueness races, validator behaviour
-and query plans are exactly what these tests check, and an in-memory fake wouldn't prove them.
+and can run in parallel. A real engine is used to validate uniqueness races, validator behaviour
+and query plans.
 
 - migrations: idempotent, expected indexes, validator rejects malformed docs
 - repository: input normalization, case-insensitive email uniqueness, concurrent duplicate
@@ -751,39 +736,24 @@ One-time setup scripts, the MongoDB VM, Compass access, the custom domain and th
 - **Monorepo with a `shared` package.** The UI and API share contract types and, from step 3, the
   same validation schemas. Client-side validation then matches the server's rules, while the API
   stays the source of truth.
-- **`shared` is built to `dist`, not imported as raw TypeScript.** Each package is built the way
-  it would be published, at the cost of one build step before dev. The root scripts run that step.
-- **`buildApp()` is separate from `server.ts`.** Tests drive the app in-process with `inject()`,
-  with no open port and no shared global state. A test can also pass in an existing Mongo
-  connection.
-- **Configuration comes only from the environment and is checked at startup.** A bad config stops
-  the process right away instead of causing a confusing error at runtime.
 - **The UI and API share one origin everywhere.** In dev, Vite proxies `/api`. In production,
   the API serves the built UI. There's no CORS anywhere, and the SameSite=Strict cookie and the
   CSRF reasoning hold in both. The trade-off: UI and API deploy together. A CDN could serve the
   hashed assets later without changing that.
-- **Strict compiler settings** (`noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`) catch
-  more bugs, at the cost of some extra annotation.
-- **The official driver, not Mongoose.** Queries, indexes and atomic writes stay explicit and
-  visible. Validation lives in the API's JSON Schemas (step 3), not in an ODM layer as well.
+- **The official mongodb driver, not Mongoose.** Queries, indexes and atomic writes stay explicit and
+  visible. Validation lives in the API's JSON Schemas (step 3), not in an ODM layer as well. Keeps total package lighter.
 - **Contract-first with TypeBox in `shared`.** One schema produces Fastify validation, response
   serialization (which also stops server-only fields from leaking), TypeScript types, the
   upcoming OpenAPI document, and the UI's validation. The alternative was Zod. It's popular, but
   it needs a converter to produce JSON Schema for Fastify and OpenAPI. TypeBox _is_ JSON Schema.
-- **Two Ajv instances.** Query strings and path params are coerced (`"2"` → `2`), but JSON
-  bodies are not: `"tags": "vip"` is a 422, not a silent `["vip"]`. Unknown fields are rejected
-  instead of stripped (Fastify strips them by default).
 - **`PUT` is a full replacement, and there's no `PATCH`.** The UI always edits the whole form,
   and replacement keeps the semantics obvious: an omitted `phone` means "no phone". PATCH
   (merge-patch) would be the next addition for partial-update clients.
-- **The repository returns domain errors, not HTTP errors.** The HTTP layer (step 3) decides
+- **The repository returns domain errors, not HTTP errors.** The HTTP layer decides
   status codes, and the data layer can be tested without HTTP.
 - **Offset pagination**, because the brief specifies `page`/`pageSize`. Deep pages cost
   `O(skip)`. At scale I'd switch to keyset (cursor) pagination on the same indexes.
-- **The OpenAPI spec is committed, not just served.** Contract changes show up as a diff in code
-  review, clients can generate SDKs without running the server, and a test fails if code and
-  spec disagree. Docs are off by default in production, so the API surface isn't advertised;
-  `API_DOCS_ENABLED=true` turns them on.
+
 - **No UI component library.** About 700 lines of plain CSS and a handful of small components
   built on native elements (`<dialog>`, `<table>`, `<input>`) keep the bundle and the
   accessibility behaviour under our control. A design system (Radix, MUI) is worth adopting
@@ -802,8 +772,8 @@ One-time setup scripts, the MongoDB VM, Compass access, the custom domain and th
   move the Save button away mid-click (this happened while testing). After the first submit,
   messages update live.
 - **Bundle: 133 KB gzipped**, most of it TypeBox's runtime validator, React Router and TanStack
-  Query. Acceptable for an internal tool. Route-level code splitting is an easy next step.
-- **Stateless JWT sessions, not server-side sessions.** No session store to run, and every API
+  Query. Acceptable for an internal tool. Route-level code splitting is a next step if bundle size gets too large.
+- **Stateless JWT sessions, not server-side/db based sessions.** No session store to run, and every API
   instance can verify a request on its own. The cost is that a token can't be revoked before it
   expires: logout clears the browser's cookie, but a copied token keeps working until `exp`
   (1 hour by default). Fixes, if needed: shorter access tokens plus a refresh token, or a
@@ -855,3 +825,4 @@ order I'd tackle them.
 - `npm test` needs MongoDB running locally (`npm run db:up`). CI provides it as a service container.
 - After a successful delete, the detail query refetches once (a harmless 404) before the page
   navigates away.
+
