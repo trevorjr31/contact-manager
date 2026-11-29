@@ -138,22 +138,23 @@ The production image is a separate profile (`--profile app`, on :8080). See
 <details>
 <summary><strong>Scripts (run from the repo root)</strong></summary>
 
-| Script                    | What it does                                                                        |
-| ------------------------- | ----------------------------------------------------------------------------------- |
-| `npm run dev`             | Builds `shared`, runs migrations, then runs all three packages in watch mode        |
-| `npm run build`           | Production build of every package                                                   |
-| `npm run typecheck`       | `tsc --noEmit` in every package                                                     |
-| `npm run lint`            | ESLint across the repo                                                              |
-| `npm run format`          | Prettier write (`format:check` for CI)                                              |
-| `npm test`                | API + web unit/integration tests (API tests need MongoDB, see [Testing](#testing))  |
-| `npm run test:e2e`        | Playwright end-to-end and accessibility tests against the real stack                |
-| `npm run db:up / down`    | Start or stop the local MongoDB container                                           |
-| `npm run docker:dev`      | MongoDB + API + client in containers with live reload ([details](#getting-started)) |
-| `npm run docker:dev:down` | Stop and remove the dev containers (data volumes are kept)                          |
-| `npm run load:smoke` …    | k6 load tests against the production image. See [Load testing](#load-testing)       |
-| `npm run db:migrate`      | Apply pending migrations to `MONGO_URL`                                             |
-| `npm run db:seed`         | Insert fake contacts. See [Seed data](#data-layer)                                  |
-| `npm run openapi`         | Regenerate `api/openapi.json` (`-- --check` fails if it's out of date)              |
+| Script                    | What it does                                                                               |
+| ------------------------- | ------------------------------------------------------------------------------------------ |
+| `npm run dev`             | Builds `shared`, runs migrations, then runs all three packages in watch mode               |
+| `npm run build`           | Production build of every package                                                          |
+| `npm run typecheck`       | `tsc --noEmit` in every package                                                            |
+| `npm run lint`            | ESLint across the repo                                                                     |
+| `npm run format`          | Prettier write (`format:check` for CI)                                                     |
+| `npm test`                | API + web unit/integration tests (API tests need MongoDB, see [Testing](#testing))         |
+| `npm run test:e2e`        | Playwright end-to-end and accessibility tests against the real stack                       |
+| `npm run db:up / down`    | Start or stop the local MongoDB container                                                  |
+| `npm run docker:dev`      | MongoDB + API + client in containers with live reload ([details](#getting-started))        |
+| `npm run docker:dev:down` | Stop and remove the dev containers (data volumes are kept)                                 |
+| `npm run load:smoke` …    | k6 load and capacity tests against the production image. See [Load testing](#load-testing) |
+| `npm run db:migrate`      | Apply pending migrations to `MONGO_URL`                                                    |
+| `npm run db:seed`         | Insert fake contacts. See [Seed data](#data-layer)                                         |
+| `npm run user:create`     | Create a login, or reset its password (prompts for the password)                           |
+| `npm run openapi`         | Regenerate `api/openapi.json` (`-- --check` fails if it's out of date)                     |
 
 </details>
 
@@ -183,7 +184,7 @@ The production image is a separate profile (`--profile app`, on :8080). See
 ## API
 
 Every route is under `/api`. Request and response schemas are defined once, as TypeBox schemas in
-[`shared/src/contacts.ts`](shared/src/contacts.ts). The UI will reuse the same schemas for
+[`shared/src/contacts.ts`](shared/src/contacts.ts). The UI reuses the same schemas for
 client-side validation.
 
 **OpenAPI 3.1 contract:** [`api/openapi.json`](api/openapi.json). It's generated from those route
@@ -192,18 +193,18 @@ schemas and committed. Every route has tags, cookie security, documented headers
 **http://localhost:3000/api/docs** (Swagger UI). Sign in with `POST /api/auth/login` from the UI;
 the browser keeps the cookie, so "Try it out" then works on the contacts routes.
 
-| Method | Path                | Auth | Success                                 | Errors                            |
-| ------ | ------------------- | ---- | --------------------------------------- | --------------------------------- |
-| POST   | `/api/auth/login`   | –    | `200` session, sets cookie              | 401, 422, 429                     |
-| POST   | `/api/auth/logout`  | –    | `204`, clears cookie                    |                                   |
-| GET    | `/api/auth/me`      | ✔    | `200` session                           | 401                               |
-| GET    | `/api/contacts`     | ✔    | `200` page of contacts                  | 400, 401                          |
-| POST   | `/api/contacts`     | ✔    | `201` contact, `Location`, `ETag`       | 400, 401, 409, 413, 415, 422      |
-| GET    | `/api/contacts/:id` | ✔    | `200` contact, `ETag`                   | 400, 401, 404                     |
-| PUT    | `/api/contacts/:id` | ✔    | `200` contact, new `ETag`               | 400, 401, 404, 409, 412, 422, 428 |
-| DELETE | `/api/contacts/:id` | ✔    | `204`                                   | 400, 401, 404, 412                |
-| GET    | `/api/health`       | –    | `200 { "status": "ok" }` (liveness)     |                                   |
-| GET    | `/api/health/ready` | –    | `200` / `503` readiness (pings MongoDB) |                                   |
+| Method | Path                | Auth | Success                                 | Errors                                      |
+| ------ | ------------------- | ---- | --------------------------------------- | ------------------------------------------- |
+| POST   | `/api/auth/login`   | –    | `200` session, sets cookie              | 400, 401, 415, 422, 429                     |
+| POST   | `/api/auth/logout`  | –    | `204`, clears cookie                    |                                             |
+| GET    | `/api/auth/me`      | ✔    | `200` session                           | 401                                         |
+| GET    | `/api/contacts`     | ✔    | `200` page of contacts                  | 400, 401                                    |
+| POST   | `/api/contacts`     | ✔    | `201` contact, `Location`, `ETag`       | 400, 401, 409, 413, 415, 422                |
+| GET    | `/api/contacts/:id` | ✔    | `200` contact, `ETag`                   | 400, 401, 404                               |
+| PUT    | `/api/contacts/:id` | ✔    | `200` contact, new `ETag`               | 400, 401, 404, 409, 412, 413, 415, 422, 428 |
+| DELETE | `/api/contacts/:id` | ✔    | `204`                                   | 400, 401, 404, 412                          |
+| GET    | `/api/health`       | –    | `200 { "status": "ok" }` (liveness)     |                                             |
+| GET    | `/api/health/ready` | –    | `200` / `503` readiness (pings MongoDB) |                                             |
 
 <details>
 <summary><strong>Authentication</strong></summary>
@@ -212,7 +213,8 @@ Accounts are provisioned, with no sign-up.
 
 - **Locally:** `npm run db:seed` creates or resets a demo login. Its credentials are in
   [`api/.env.example`](api/.env.example) (`SEED_USER_EMAIL` / `SEED_USER_PASSWORD`).
-- **Production:** the demo login never exists, because the seed script refuses to run there. Create
+- **Production:** there's no demo login. The seed script refuses `NODE_ENV=production`, and
+  production data was seeded with `--skip-demo-user`. Create
   real accounts with `npm run user:create -- --email you@example.com --name "Your Name"`, pointed
   at the production database through the SSH tunnel.
 
@@ -360,22 +362,24 @@ Every non-2xx response has the same body:
   - `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`
   - HSTS in production
 
-
 </details>
 
 ## Operability
 
 ### Health probes
 
-| Probe     | Path                | Checks                      | When it fails                                                  |
-| --------- | ------------------- | --------------------------- | -------------------------------------------------------------- |
-| Liveness  | `/api/health`       | the process only            | The orchestrator restarts the instance                         |
-| Readiness | `/api/health/ready` | MongoDB `ping` (2s timeout) | `503`: the instance leaves the load balancer until it recovers |
+| Probe     | Path                | Checks                      | When it fails                                                                                                                                   |
+| --------- | ------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Liveness  | `/api/health`       | the process only            | The orchestrator restarts the instance                                                                                                          |
+| Readiness | `/api/health/ready` | MongoDB `ping` (2s timeout) | `503`. On Cloud Run it's the **startup** probe: a new instance gets no traffic until it passes, and a revision that never passes isn't deployed |
 
 - **Liveness doesn't check the database on purpose.** Otherwise a MongoDB outage would make the
   orchestrator restart every instance, which wouldn't help.
 - **Readiness turns off by itself during shutdown.** Fastify answers new requests with 503, so
   traffic drains before the process exits.
+- **Cloud Run has no ongoing readiness probe.** If MongoDB fails after startup, instances stay in
+  service and database requests return 5xx until it recovers. On Kubernetes the same endpoint
+  would take the instance out of the load balancer instead.
 
 <details>
 <summary><strong>Logging</strong></summary>
@@ -441,7 +445,7 @@ Every non-2xx response has the same body:
   - sortable headers are buttons with `aria-sort`
   - result counts and toasts are announced through live regions
   - visible focus rings, 44px targets, `prefers-reduced-motion` respected
-  - light and dark themes with AA contrast
+  - light and dark themes with AA contrast, following the system setting
   - a unique `<title>` for each page
 - **Responsive.** At phone widths the table becomes labelled cards and the form goes to one
   column, with no horizontal scrolling at 375px.
@@ -519,7 +523,6 @@ They are created by migration `001-contacts-collection`.
 | Delete    | one `deleteOne({ _id[, version] })`                                                                         | Same matching as update when a version is given.                                                                                                                                          |
 | List      | `find` and the count run in parallel (`estimatedDocumentCount` without a search, `countDocuments` with one) | Two separate reads, so `total` can be briefly inconsistent with `items` while writes land. The unfiltered count comes from collection metadata (O(1)); see [Load testing](#load-testing). |
 
-
 <details>
 <summary><strong>Migrations</strong></summary>
 
@@ -543,11 +546,12 @@ npm run db:migrate
 npm run db:seed -- --count 500 --seed 42 --reset
 ```
 
-| Flag      | Default | Meaning                                                                           |
-| --------- | ------- | --------------------------------------------------------------------------------- |
-| `--count` | `200`   | Number of contacts to generate (1 to 1,000,000)                                   |
-| `--seed`  | `42`    | Faker seed. The same seed gives the same people, emails and tags                  |
-| `--reset` | off     | Delete all contacts first. Without it, rows are added, and duplicates are skipped |
+| Flag               | Default | Meaning                                                                           |
+| ------------------ | ------- | --------------------------------------------------------------------------------- |
+| `--count`          | `200`   | Number of contacts to generate (1 to 1,000,000)                                   |
+| `--seed`           | `42`    | Faker seed. The same seed gives the same people, emails and tags                  |
+| `--reset`          | off     | Delete all contacts first. Without it, rows are added, and duplicates are skipped |
+| `--skip-demo-user` | off     | Contacts only, no demo login. For shared or production databases                  |
 
 - **Generated with [@faker-js/faker](https://fakerjs.dev)**, mixing English, German, Spanish and
   French names.
@@ -706,11 +710,15 @@ fixed seed on every run, and its own test login. It never touches the dev server
 ## Load testing
 
 k6 runs against the production image, limited to one Cloud Run instance (1 vCPU, 512 MiB), with
-100,000 seeded contacts: `npm run load:smoke`, `load:test`, `load:stress`, `load:soak`, `load:contention`, `load:login`.
+100,000 seeded contacts: `npm run load:smoke`, `load:test`, `load:stress`, `load:soak`, `load:contention`, `load:login`,
+`load:capacity`.
 
 - **Main mix** (about 28 req/s, 50 users): every target met, 0% errors, list p95 58 ms, detail p95 8 ms.
 - **Contention** (30 users saving one contact): 2,492 saves and 27,056 clean 412s. Every save moved the
   version by exactly 1, so no updates were lost.
+- **Capacity** (request rate raised until p95 > 500 ms): about 650 req/s with MongoDB uncapped (the
+  app's one vCPU is the limit), and about 50 req/s with MongoDB capped at 1 vCPU, where deep offset
+  pages (6–9 s each) are the limit.
 - **Found and fixed:** the unfiltered list count was a full collection scan. Switching to
   `estimatedDocumentCount()` cut MongoDB CPU from 156% to 35%.
 
@@ -733,7 +741,7 @@ One-time setup scripts, the MongoDB VM, Compass access, the custom domain and th
 
 ## Design decisions and trade-offs
 
-- **Monorepo with a `shared` package.** The UI and API share contract types and, from step 3, the
+- **Monorepo with a `shared` package.** The UI and API share contract types and the
   same validation schemas. Client-side validation then matches the server's rules, while the API
   stays the source of truth.
 - **The UI and API share one origin everywhere.** In dev, Vite proxies `/api`. In production,
@@ -741,10 +749,10 @@ One-time setup scripts, the MongoDB VM, Compass access, the custom domain and th
   CSRF reasoning hold in both. The trade-off: UI and API deploy together. A CDN could serve the
   hashed assets later without changing that.
 - **The official mongodb driver, not Mongoose.** Queries, indexes and atomic writes stay explicit and
-  visible. Validation lives in the API's JSON Schemas (step 3), not in an ODM layer as well. Keeps total package lighter.
+  visible. Validation lives in the API's JSON Schemas, not in an ODM layer as well. Keeps total package lighter.
 - **Contract-first with TypeBox in `shared`.** One schema produces Fastify validation, response
   serialization (which also stops server-only fields from leaking), TypeScript types, the
-  upcoming OpenAPI document, and the UI's validation. The alternative was Zod. It's popular, but
+  OpenAPI document, and the UI's validation. The alternative was Zod. It's popular, but
   it needs a converter to produce JSON Schema for Fastify and OpenAPI. TypeBox _is_ JSON Schema.
 - **`PUT` is a full replacement, and there's no `PATCH`.** The UI always edits the whole form,
   and replacement keeps the semantics obvious: an omitted `phone` means "no phone". PATCH
@@ -753,7 +761,6 @@ One-time setup scripts, the MongoDB VM, Compass access, the custom domain and th
   status codes, and the data layer can be tested without HTTP.
 - **Offset pagination**, because the brief specifies `page`/`pageSize`. Deep pages cost
   `O(skip)`. At scale I'd switch to keyset (cursor) pagination on the same indexes.
-
 - **No UI component library.** About 700 lines of plain CSS and a handful of small components
   built on native elements (`<dialog>`, `<table>`, `<input>`) keep the bundle and the
   accessibility behaviour under our control. A design system (Radix, MUI) is worth adopting
@@ -778,8 +785,8 @@ One-time setup scripts, the MongoDB VM, Compass access, the custom domain and th
   expires: logout clears the browser's cookie, but a copied token keeps working until `exp`
   (1 hour by default). Fixes, if needed: shorter access tokens plus a refresh token, or a
   per-user `tokenVersion` checked on each request (one indexed read).
-- **No refresh tokens.** When the session expires, the user signs in again. The UI will catch the
-  401 and send them to the login page, keeping the page they were on.
+- **No refresh tokens.** When the session expires, the user signs in again. The UI catches the
+  401 and sends them to the login page, keeping the page they were on.
 - **scrypt at N=2^15 (32 MiB, about 50ms).** OWASP's minimum is N=2^17 (128 MiB). I chose a
   lower memory cost so a burst of logins can't exhaust a small container. Raising it is a
   config change, because the parameters are stored with each hash. With a native build
@@ -792,37 +799,73 @@ One-time setup scripts, the MongoDB VM, Compass access, the custom domain and th
 
 ## What I'd do next
 
-These were left out on purpose, to stay within the time box. They're listed in roughly the
-order I'd tackle them.
+These were left out on purpose, to stay within the time box. Grouped by area; within each group,
+roughly in the order I'd tackle them.
 
-1. **Infrastructure as code** (Terraform) for the one-time GCP setup above: APIs, Artifact
-   Registry, secrets, service accounts, Workload Identity Federation, Cloud NAT. Then the
-   environment can be rebuilt and reviewed like code. Plus a staging service that deploys before
-   production.
-2. **Metrics and tracing with OpenTelemetry** (HTTP and MongoDB auto-instrumentation), with
-   dashboards and alerts on 5xx rate, latency and readiness.
-3. **Session revocation:** a per-user `tokenVersion` checked on each request, or short access
+**Accounts and security**
+
+1. **Rate limit the whole API.** Today only `POST /api/auth/login` is limited. Add a per-user
+   limit on every route, Cloud Armor at the edge, and a Memorystore-backed store once there's more
+   than one instance.
+2. **Roles and permissions:** read-only users, and a support / superadmin role for customer
+   support. The UI already handles 401; 403 would follow the same pattern.
+3. **A users API and user features:** manage accounts over the API instead of `user:create`
+   (list, invite, deactivate, change password, profile).
+4. **A sign-up flow**, with email verification and password reset.
+5. **Session revocation:** a per-user `tokenVersion` checked on each request, or short access
    tokens plus refresh tokens. Today a copied token stays valid until it expires (1 hour).
-4. **A global rate limit:** Cloud Armor on an HTTPS load balancer, or a Memorystore-backed
-   store, plus a general per-user API limit, not just on login.
-5. **Roles and permissions**, if the product needs them (e.g. read-only users). The UI already
-   handles 401; adding 403 would follow the same pattern.
-6. **Wider testing:** Firefox and WebKit in Playwright, coverage reporting in CI, and the k6
-   smoke run in CI plus a scheduled load run against staging.
-7. **Keyset (cursor) pagination.** Load testing showed deep offset pages are the p99 tail
-   (about 500 ms at skip 97,500 of 100k). The indexes already support it.
-8. **Smaller fixes:**
-   - code-split the UI by route
-   - remove the one harmless 404 refetch after a delete
-   - add `PATCH` for clients that want partial updates
+6. **Secret rotation:** rotate `JWT_SECRET` without signing everyone out (key ids, accept old and
+   new during a grace period), and the MongoDB passwords, on a schedule.
+7. **Auditing:** an append-only log of who created, changed or deleted what, and when.
+
+**Data and API**
+
+8. **Keyset (cursor) pagination.** Deep offset pages are the biggest measured limit: about 500 ms
+   at skip 97,500 of 100k, and with MongoDB on 1 vCPU they cap capacity at about 50 req/s. The
+   indexes already support it.
+9. **Soft delete and restore:** a `deletedAt` field and a "recently deleted" view instead of
+   permanent deletes.
+10. **A tags API and standardized tags:** list tags with counts, rename or merge them, and keep
+    their spelling and case consistent.
+11. **Bulk create and edit via CSV:** import with a preview and per-row errors, and export.
+12. **Contact pictures:** uploads to a storage bucket (Cloud Storage or another blob store),
+    served through signed URLs.
+13. **Integrations with other contact software** (Google Contacts, Microsoft 365) through OAuth:
+    import and sync.
+14. **Database replicas:** a MongoDB replica set for failover, reads that don't load the primary,
+    backups without load on the primary, and transactions if they're ever needed.
+15. **AI features, if they earn their place:** duplicate detection and merge suggestions, natural
+    language search, or cleaning up imported data.
+16. **`PATCH`** for clients that want partial updates.
+
+**UI**
+
+17. **A UI redesign**, probably on a design system (Radix, MUI) now that it's past a few screens.
+18. **A day/night mode toggle.** Today the theme follows the system setting only.
+19. **Route-level code splitting**, and removing the one harmless 404 refetch after a delete.
+
+**Platform and operations**
+
+20. **Infrastructure as code** (Terraform) for the one-time GCP setup: APIs, Artifact Registry,
+    secrets, service accounts, Workload Identity Federation, Cloud NAT. Then the environment can
+    be rebuilt and reviewed like code.
+21. **A staging environment** that deploys before production, with its own database, so changes
+    and load tests run somewhere other than production.
+22. **Metrics, tracing and dashboards:** OpenTelemetry (HTTP and MongoDB auto-instrumentation),
+    Grafana (or Cloud Monitoring) dashboards, and alerts on 5xx rate, latency and readiness.
+23. **Wider testing:** Firefox and WebKit in Playwright, coverage reporting in CI, the k6 smoke
+    run in CI, and a scheduled load run against staging.
 
 **Known gaps:**
 
-- Sessions can't be revoked server-side before they expire (item 3).
-- No metrics or tracing (item 2).
-- The login rate limit is per instance, in memory. Production caps Cloud Run at one instance, so it's
-  exact today (item 4).
+- Only login is rate limited, and that limit is per instance, in memory. Production caps Cloud
+  Run at one instance, so it's exact today (item 1).
+- No roles: every signed-in user can do everything (item 2).
+- Sessions can't be revoked server-side before they expire (item 5).
+- No audit trail, and deletes are permanent (items 7 and 9).
+- Deep offset pages are slow, and on a small database they set the capacity (item 8).
+- MongoDB is a single node: if the VM is down, the app is down. Backups are the only copy (item 14).
+- No metrics, tracing or dashboards (item 22).
 - `npm test` needs MongoDB running locally (`npm run db:up`). CI provides it as a service container.
 - After a successful delete, the detail query refetches once (a harmless 404) before the page
-  navigates away.
-
+  navigates away (item 19).
