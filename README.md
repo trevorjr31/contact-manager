@@ -458,12 +458,11 @@ Every non-2xx response has the same body:
 
 - **A contact is one self-contained document.** Tags are a small embedded array, so there are no joins,
   and every read and write touches exactly one document.
-- **ACID where it matters.** Every write touches one document, and MongoDB applies a
-  single-document write atomically and in isolation (readers see the old or the new version, never
-  half). Both correctness rules are single atomic operations: email uniqueness through a unique
-  index, and optimistic concurrency by matching `{ _id, version }`. Durability comes from the
-  journal, flushed every 100 ms by default, so a hard crash can lose the last fraction of a second
-  of acknowledged writes (`j: true` would close that, at some write cost). No multi-document transactions are needed.
+- Every write touches one document, and MongoDB applies a single-document write atomically and in isolation
+  (readers see the old or the new version, never half). Both correctness rules are single atomic
+  operations: email uniqueness through a unique index, and optimistic concurrency by matching `{ _id, version }`.
+  Durability comes from the journal, flushed every 100 ms by default, so a hard crash can lose the last fraction of a second
+  of acknowledged writes. No multi-document transactions are needed.
 - **The schema is still enforced:** the API validates business rules, and a `$jsonSchema` validator on
   the collection catches malformed writes from bugs or manual edits.
 - **Trade-off:** Postgres would fit equally well, with ACID transactions across rows and tables
