@@ -830,6 +830,8 @@ roughly in the order I'd tackle them.
 10. **A tags API and standardized tags:** list tags with counts, rename or merge them, and keep
     their spelling and case consistent.
 11. **Bulk create and edit via CSV:** import with a preview and per-row errors, and export.
+    Large files are processed asynchronously, through a queue (Cloud Tasks) and/or Pub/Sub, so an
+    import doesn't tie up a web request or an instance.
 12. **Contact pictures:** uploads to a storage bucket (Cloud Storage or another blob store),
     served through signed URLs.
 13. **Integrations with other contact software** (Google Contacts, Microsoft 365) through OAuth:
@@ -839,9 +841,6 @@ roughly in the order I'd tackle them.
 15. **AI features, if they earn their place:** duplicate detection and merge suggestions, natural
     language search, or cleaning up imported data.
 16. **`PATCH`** for clients that want partial updates.
-
-**UI**
-
 17. **A UI redesign**, probably on a design system (Radix, MUI) now that it's past a few screens.
 18. **A day/night mode toggle.** Today the theme follows the system setting only.
 19. **Route-level code splitting**, and removing the one harmless 404 refetch after a delete.
@@ -871,3 +870,6 @@ roughly in the order I'd tackle them.
 - `npm test` needs MongoDB running locally (`npm run db:up`). CI provides it as a service container.
 - After a successful delete, the detail query refetches once (a harmless 404) before the page
   navigates away (item 19).
+- Search matches the start of names and emails only, by choice. Prefix search is what people
+  type when looking someone up, and anchored prefixes can use the existing indexes. A
+  "contains" search can't, so it would scan the whole collection on every keystroke.
