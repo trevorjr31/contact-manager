@@ -1,15 +1,6 @@
 # Contacts Manager
 
-A small, production-minded contacts manager built as a take-home assessment. It has a React UI, a
-Fastify REST API and MongoDB storage, all written in TypeScript.
-
-> **Status:** all 8 planned steps are done. See [Progress](#progress), and
-> [What I'd do next](#what-id-do-next) for what was left out on purpose.
-
-**Quick start (only Docker needed):** `docker compose --profile dev up`, then open
-http://localhost:5173 and sign in with the demo login from `api/.env.example`. This runs MongoDB,
-the API and the client in containers, with live reload. See
-[Run in Docker](#run-in-docker-no-local-nodejs).
+A small, production-minded contacts manager built as a take-home assessment.
 
 ## Tech stack
 
@@ -128,21 +119,6 @@ docker compose --profile dev up     # or: npm run docker:dev
 | `api`       | Fastify with live reload (`tsx watch`), plus a watcher that rebuilds `shared`. Healthcheck on readiness | http://localhost:3000     |
 | `web`       | Vite dev server with hot reload. Proxies `/api` to the `api` container, so it's still one origin        | **http://localhost:5173** |
 
-- **Startup order is enforced:** dependencies, then setup, then the API is healthy, then the
-  client. The first run also fills the `node_modules` volumes with `npm ci` (about 20s
-  here); later runs start in a few seconds.
-- **Live reload:** editing `api/src` restarts the API, and editing `web/src` hot-updates the
-  page. Both were checked working through the container mounts.
-- **Host `node_modules` are never used** inside the containers. They hold macOS/Windows
-  binaries (esbuild, rolldown) that don't run on Linux. Run `docker compose --profile dev down
--v` to wipe the Linux volumes, e.g. after a dependency change if `npm ci` misbehaves.
-- **Ports clash** with `npm run dev` on your machine. Stop one, or move the containers with
-  `DEV_API_PORT=3400 DEV_WEB_PORT=5400 docker compose --profile dev up`.
-- **The dev database is shared** with the host setup (the same `contacts` database in the same
-  `mongo` container), so the two setups see the same data.
-- **Stop it** with Ctrl+C, or `npm run docker:dev:down`. That also stops MongoDB; its data
-  stays in the volume.
-
 The production image is a separate profile (`--profile app`, on :8080). See
 [Production image](#production-image).
 
@@ -166,8 +142,6 @@ The production image is a separate profile (`--profile app`, on :8080). See
 | `npm run openapi`         | Regenerate `api/openapi.json` (`-- --check` fails if it's out of date)                            |
 
 ### Configuration
-
-The API reads only environment variables, and an invalid value stops it at startup.
 
 | Variable                                 | Default                               | Notes                                                                                                                                                         |
 | ---------------------------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -220,15 +194,8 @@ Accounts are provisioned, with no sign-up.
   [`api/.env.example`](api/.env.example) (`SEED_USER_EMAIL` / `SEED_USER_PASSWORD`).
 - **Production:** the demo login never exists, because the seed script refuses to run there. Create
   real accounts with `npm run user:create -- --email you@example.com --name "Your Name"`, pointed
-  at the production database through the SSH tunnel. The password is typed at a hidden prompt
-  (min 12 characters, entered twice), never passed as an argument, and only its scrypt hash is
-  stored. Running it again for the same email resets that user's password.
+  at the production database through the SSH tunnel.
 
-```bash
-curl -c jar.txt -X POST localhost:3000/api/auth/login \
-  -H 'content-type: application/json' -d '{"email":"…","password":"…"}'
-curl -b jar.txt 'localhost:3000/api/contacts?q=smith'
-```
 
 | Endpoint                | Body / response                                                                               |
 | ----------------------- | --------------------------------------------------------------------------------------------- |
@@ -242,12 +209,6 @@ curl -b jar.txt 'localhost:3000/api/contacts?q=smith'
   `SameSite=Strict`, `Path=/api`, `Max-Age` equal to the session TTL, and `Secure` in production.
   The token is never in a response body, so page JavaScript can't read it, and neither can
   injected XSS code.
-- **Claims are minimal:** `sub` (user id), `iat`, `exp`, `iss=contacts-api`, `aud=contacts-web`.
-  Verification pins the algorithm, issuer and audience, which rejects `alg: none` and tokens
-  minted for another service.
-- **Cookie only.** An `Authorization: Bearer` header is not accepted. Supporting it would mean
-  handing the token to JavaScript at login, which undoes the point of `HttpOnly`. Scripts can use
-  a cookie jar, as in the curl example above.
 - **CSRF protection** comes from two things together:
   - `SameSite=Strict`: browsers never attach the cookie to a request started by another site.
   - JSON only: the API parses only `application/json`. A cross-site HTML form can only send
@@ -261,22 +222,9 @@ curl -b jar.txt 'localhost:3000/api/contacts?q=smith'
 
 **Login hardening**
 
-- **Passwords are hashed with scrypt** from Node's standard library, with a per-user random salt.
-  The parameters are stored with each hash so they can be raised later.
-- **Unknown emails cost the same as wrong passwords.** One scrypt verification always runs, and
-  the error is the same `INVALID_CREDENTIALS` either way. Timing and messages therefore don't
-  reveal which emails have accounts.
+- **Passwords are hashed with scrypt** from Node's standard library. 
 - **Rate limited:** `LOGIN_RATE_LIMIT_PER_MINUTE` (default 10) attempts per IP per minute, then
   `429` with `Retry-After`.
-- **Bounded cost:** passwords longer than 256 characters are rejected before hashing, so a huge
-  password can't tie up the server.
-
-**Where each check happens**
-
-- **Contacts routes** check the session in an `onRequest` hook. An unauthenticated request is
-  rejected with 401 before its body is parsed or validated.
-- **`/auth/me`** also looks the user up in the database. A deleted account is signed out (with
-  the cookie cleared) at its next page load.
 
 ### Contact
 
@@ -370,22 +318,6 @@ Every non-2xx response has the same body:
 | 429    | `RATE_LIMITED`           | Too many login attempts. See `Retry-After`                                |
 | 500    | `INTERNAL_ERROR`         | Unexpected error. Details are logged, never returned                      |
 
-- **400 vs 422.** 400 means the request itself is malformed (syntax, URL, headers). 422 means
-  the JSON was understood but the data is invalid. The UI shows 422 `details` next to each field.
-- **`details` field paths:** body fields are bare (`email`, `tags.1`). Other locations are
-  prefixed: `query.pageSize`, `path.id`, `header.if-match`.
-- **Same messages on both sides.** The formatter is shared
-  ([`shared/src/validation.ts`](shared/src/validation.ts)), and TypeBox's browser-side errors
-  have the same shape as Ajv's. Client and server will therefore show identical messages.
-
-### Correlation IDs
-
-- **Every response carries `x-correlation-id`.** The same id appears in the error body and on
-  every log line for that request (`correlationId`).
-- **A caller can supply its own.** A safe incoming id (≤ 64 chars of `[A-Za-z0-9._:-]`, e.g.
-  from a gateway or the browser) is reused. Anything else is replaced with a new UUID, so a
-  header can't inject into logs.
-
 ### Other HTTP behaviour
 
 - `Cache-Control: no-store` on every response, because contacts are personal data.
@@ -418,10 +350,6 @@ Every non-2xx response has the same body:
 
 - **Output:** structured JSON (pino) to stdout, ready for any log shipper. In dev it's
   pretty-printed.
-- **One access-log line per request:**
-  `{ correlationId, method, route, path, statusCode, responseTime, userId }`
-  - `path` has no query string, because `?q=` holds search terms, which are personal data.
-  - `route` is the matched pattern (`/api/contacts/:id`), for grouping and dashboards.
 - **Levels:**
   - `error` is used only for 5xx and unexpected errors (with stack). Alerting on `error` means
     "something is broken".
@@ -433,7 +361,6 @@ Every non-2xx response has the same body:
 - **Cloud Logging format outside development:** `severity` (INFO, WARNING, ERROR, CRITICAL),
   `message`, and an ISO `time`. Google Cloud Logging then shows the right level and summary
   without any parsing config.
-- **Request bodies are never logged.**
 
 ### Process lifecycle
 
@@ -449,16 +376,6 @@ Every non-2xx response has the same body:
 
   If that takes more than 10s, the process force-exits with code 1.
 
-- **`uncaughtException` / `unhandledRejection`:** log `fatal`, drain, and exit 1. The
-  orchestrator starts a clean instance instead of the app carrying on in an unknown state.
-
-### Not included (yet)
-
-- **Metrics and tracing.** The next addition would be OpenTelemetry: HTTP and MongoDB
-  auto-instrumentation, exported through OTLP. That gives request rate, error rate and latency
-  per `route`, plus traces keyed by the correlation id. I left it out to keep the scope down,
-  and because the right exporter depends on the deployment target (step 8).
-
 ## Web UI
 
 | Route                | Page                                                                                      |
@@ -468,20 +385,6 @@ Every non-2xx response has the same body:
 | `/contacts/new`      | Create                                                                                    |
 | `/contacts/:id`      | Detail, with Edit and Delete                                                              |
 | `/contacts/:id/edit` | Edit, with conflict resolution                                                            |
-
-### How each state is handled
-
-| State                 | What the user sees                                                                                                                                                                                                                                                                                                                            |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Loading               | Skeleton rows on first load. When paging, sorting or searching, the current page stays visible (dimmed, `aria-busy`) until the next one arrives, instead of a flash of spinner.                                                                                                                                                               |
-| Empty                 | "No contacts yet", with an Add button. A search with no matches gets a different message, with Clear search.                                                                                                                                                                                                                                  |
-| Validation            | Checked on submit, with the **same TypeBox schema and message formatter as the API**. Messages appear next to each field and in an error summary that is focused and links to each field. They update live once shown. The server's 422 details are shown the same way.                                                                       |
-| Duplicate email       | The server's 409 is shown on the Email field.                                                                                                                                                                                                                                                                                                 |
-| Conflict              | A 412 on save fetches the latest version and shows **which fields the other person changed**. The user's edits are kept. Options: _Discard mine, use theirs_ or _Overwrite with mine_. A 412 on delete reloads the contact and asks the user to review it. If the contact was deleted meanwhile, a 404 is explained and the form is disabled. |
-| Authorization         | Any 401 clears the cached session, so the next render redirects to `/login?next=<current URL>` and the user returns to the same page, search and sort. A session expiring mid-use is handled the same way.                                                                                                                                    |
-| Unexpected or network | A plain-language message, **Try again**, and the correlation id as a reference. Proxy 502–504 errors (API down) get their own message.                                                                                                                                                                                                        |
-
-### Other behaviour
 
 - **No duplicate submissions.** Submit buttons are disabled while a request is in flight, and
   handlers ignore re-entry, so a double click or a second Enter can't send two requests.
@@ -508,39 +411,8 @@ Every non-2xx response has the same body:
 - **Privacy.** The session token is never visible to JavaScript (httpOnly cookie). Sign out clears
   every cached query.
 
-### Checked in a real browser
-
-These flows were checked by hand in the browser at desktop width, 375px mobile, and in both
-themes:
-
-- sign-in, including deep-link return and a wrong password
-- accent-insensitive search and sorting
-- client validation and the focused error summary
-- an edit conflict (another session saved first) resolved with "Overwrite with mine"
-- delete with confirmation, returning to the filtered list
-- a duplicate-email 409
-- the unsaved-changes guard
-- session expiry leading back to sign-in
-
-These flows are now also covered by automated tests (see [Testing](#testing)).
 
 ## Data layer
-
-### Why MongoDB
-
-- **A contact is one self-contained aggregate.** Its tags are a small array inside the document,
-  with no joins and no child table. Every read and write touches exactly one document.
-- **Writes to a single document are atomic.** Each operation the brief needs (create, conditional
-  update, conditional delete) is one atomic write. Neither correctness rule needs a multi-document
-  transaction:
-  - optimistic concurrency, by matching `{ _id, version }`
-  - email uniqueness, by a unique index
-- **The schema is enforced in two layers.** The API validates business rules. A `$jsonSchema`
-  validator on the collection checks types and required fields as a backstop. Without it, a
-  schemaless database would accept a bad document from a bug or a manual write.
-- **Trade-off:** a relational database (Postgres) would fit just as well, and would be the better
-  choice if contacts gained relationships (companies, shared address books) or reporting needs.
-  Neither appears in the brief.
 
 ### Document shape
 
@@ -733,9 +605,6 @@ by role and label, the way a user and assistive technology find things.
   - Cancel deletes nothing, and focus starts on Cancel
   - delete sends If-Match and returns to the list the user came from
   - a 412 on delete shows the latest version instead of deleting
-
-The tests were checked by breaking code on purpose: removing the double-submit guard, or sending
-an unquoted If-Match, fails 5 tests.
 
 ### End-to-end (`e2e/`)
 
